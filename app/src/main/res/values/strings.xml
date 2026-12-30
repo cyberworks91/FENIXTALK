@@ -1,0 +1,30 @@
+<resources>
+    <string name="app_name">FenixTalk</string>
+    <string name="mode_local_badge">LOCAL</string>
+    <string name="status_ready"></string>
+    <string name="status_live_nosave">EN VIVO • SIN GUARDAR</string>
+    <string name="status_live_saving">EN VIVO • GUARDANDO</string>
+    <string name="status_playing">REPRODUCIENDO AUDIO</string>
+    <string name="channel_public">PÚBLICO</string>
+    <string name="channel_private">PRIVADO</string>
+    <string name="tab_public">Públicos</string>
+    <string name="tab_private">Privados</string>
+    <string name="tab_chats">Personas</string>
+    <string name="tab_canales">Canales</string>
+    <string name="action_chat">Chat</string>
+    <string name="action_radio">Radio</string>
+    <string name="action_attach">Adjuntar</string>
+    <string name="action_add_menu">Añadir persona o canal</string>
+    <string name="action_mic_hold">Mantén para hablar</string>
+    <string name="action_mic_tap">Toca para hablar</string>
+    <string name="action_mic_stop">Toca para detener</string>
+    <string name="add_person_option">Añadir persona</string>
+    <string name="add_channel_option">Crear canal</string>
+    <string name="save_audio_label">Guardar audios</string>
+    <string name="save_audio_on">Guardando audios en el dispositivo</string>
+    <string name="save_audio_off">Solo en vivo (no se guardan audios)</string>
+    <string name="mic_permission_title">Permiso de micrófono necesario</string>
+    <string name="mic_permission_desc">Activa el acceso al micrófono para transmitir en vivo dentro del canal o chat.</string>
+    <string name="mic_permission_button">Conceder permiso</string>
+    <string name="local_mode_notice">Guardado local en este dispositivo. Activa la nube más tarde para transmitir y sincronizar entre teléfonos.</string>
+</resources>

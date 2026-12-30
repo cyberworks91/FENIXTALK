@@ -1,0 +1,1090 @@
+export interface Env {
+  DB: D1Database;
+  MEDIA_BUCKET: R2Bucket;
+  ROOM_HUB: DurableObjectNamespace;
+  MAX_VIDEO_BYTES: string;
+  MAX_FILE_BYTES: string;
+  PENDING_TTL_MS: string;
+  ALLOWED_ORIGIN?: string;
+}
+
+interface AuthUser {
+  phoneNormalized: string;
+  phoneRaw: string;
+  username: string;
+  displayName: string;
+  description: string;
+  avatarKey: string;
+  sessionVersion: number;
+}
+
+const DEFAULT_MAX_VIDEO_BYTES = 5 * 1024 * 1024; // 5 MB
+const DEFAULT_MAX_FILE_BYTES = 15 * 1024 * 1024; // 15 MB
+const DEFAULT_PENDING_TTL_MS = 3 * 24 * 60 * 60 * 1000; // 3 days
+
+function getMaxVideoBytes(env: Env): number {
+  const n = Number(env.MAX_VIDEO_BYTES);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_MAX_VIDEO_BYTES;
+}
+
+function getMaxFileBytes(env: Env): number {
+  const n = Number(env.MAX_FILE_BYTES);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_MAX_FILE_BYTES;
+}
+
+function getPendingTtlMs(env: Env): number {
+  const n = Number(env.PENDING_TTL_MS);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_PENDING_TTL_MS;
+}
+
+function normalizePhone(raw: string): string {
+  const cleaned = raw.trim().replace(/[^+0-9]/g, "");
+  return cleaned.length > 0 ? cleaned : raw.trim();
+}
+
+function json(data: unknown, status = 200, request?: Request, env?: Env): Response {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  };
+  const allowedOrigin = env?.ALLOWED_ORIGIN?.trim();
+  const reqOrigin = request?.headers.get("Origin");
+  if (allowedOrigin && reqOrigin === allowedOrigin) {
+    headers["Access-Control-Allow-Origin"] = allowedOrigin;
+    headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-Device-Id, X-Media-Name, X-Media-Mime";
+    headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS";
+    headers["Vary"] = "Origin";
+  }
+  return new Response(JSON.stringify(data), { status, headers });
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function timingSafeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function generateOpaqueToken(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+const PBKDF2_ITERATIONS = 100_000;
+const REVOKED_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const USERNAME_REGEX = /^[a-z0-9._-]{3,32}$/;
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function hexToBytes(hex: string): Uint8Array | null {
+  if (hex.length === 0 || hex.length % 2 !== 0) return null;
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    const byte = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    if (Number.isNaN(byte)) return null;
+    out[i] = byte;
+  }
+  return out;
+}
+
+function normalizeUsername(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+async function hashDeviceId(rawAndroidId: string): Promise<string> {
+  return sha256Hex(`fenixtalk-device:${rawAndroidId.trim()}`);
+}
+
+async function hashPassword(password: string): Promise<string> {
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const derived = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt,
+      iterations: PBKDF2_ITERATIONS,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    256
+  );
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${bytesToHex(salt)}$${bytesToHex(new Uint8Array(derived))}`;
+}
+
+async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  const parts = stored.split("$");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
+  const iterations = Number(parts[1]);
+  const salt = hexToBytes(parts[2]);
+  const expectedHex = parts[3];
+  if (!Number.isFinite(iterations) || iterations < 10_000 || !salt || expectedHex.length !== 64) {
+    return false;
+  }
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const derived = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt,
+      iterations,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    256
+  );
+  return timingSafeEqualHex(bytesToHex(new Uint8Array(derived)), expectedHex);
+}
+
+interface AuthResult {
+  user: AuthUser | null;
+  code?: "SESSION_REPLACED" | "DEVICE_MISMATCH" | "UNAUTHORIZED";
+  error?: string;
+}
+
+async function authenticateRequest(request: Request, env: Env): Promise<AuthResult> {
+  const authHeader = request.headers.get("Authorization") ?? "";
+  let token = "";
+  let rawDeviceId = request.headers.get("X-Device-Id")?.trim() ?? "";
+  if (authHeader.startsWith("Bearer ")) {
+    token = authHeader.slice(7).trim();
+  } else {
+    // WebSocket fallback via query param
+    const url = new URL(request.url);
+    token = url.searchParams.get("token")?.trim() ?? "";
+    if (!rawDeviceId) {
+      rawDeviceId = url.searchParams.get("deviceId")?.trim() ?? "";
+    }
+  }
+  if (token.length < 32) {
+    return { user: null, code: "UNAUTHORIZED", error: "No autorizado. Inicia sesión." };
+  }
+
+  const tokenHash = await sha256Hex(token);
+  const row = await env.DB.prepare(
+    `SELECT phone_normalized, phone_raw, username, display_name, description, avatar_key,
+            device_id_hash, token_hash, session_version
+     FROM users WHERE token_hash = ? LIMIT 1`
+  )
+    .bind(tokenHash)
+    .first<{
+      phone_normalized: string;
+      phone_raw: string;
+      username: string;
+      display_name: string;
+      description: string;
+      avatar_key: string;
+      device_id_hash: string | null;
+      token_hash: string;
+      session_version: number;
+    }>();
+
+  if (!row || !timingSafeEqualHex(row.token_hash, tokenHash)) {
+    const revoked = await env.DB.prepare(
+      `SELECT reason FROM revoked_tokens WHERE token_hash = ? LIMIT 1`
+    )
+      .bind(tokenHash)
+      .first<{ reason: string }>();
+
+    if (revoked?.reason === "NEW_DEVICE") {
+      return {
+        user: null,
+        code: "SESSION_REPLACED",
+        error: "Se inició sesión en otro dispositivo. Se cerró tu sesión aquí.",
+      };
+    }
+    return { user: null, code: "UNAUTHORIZED", error: "Sesión no válida. Inicia sesión de nuevo." };
+  }
+
+  if (row.device_id_hash && rawDeviceId.length >= 4) {
+    const incomingDeviceHash = await hashDeviceId(rawDeviceId);
+    if (!timingSafeEqualHex(row.device_id_hash, incomingDeviceHash)) {
+      return {
+        user: null,
+        code: "SESSION_REPLACED",
+        error: "Se inició sesión en otro dispositivo. Se cerró tu sesión aquí.",
+      };
+    }
+  }
+
+  return {
+    user: {
+      phoneNormalized: row.phone_normalized,
+      phoneRaw: row.phone_raw,
+      username: row.username,
+      displayName: row.display_name,
+      description: row.description,
+      avatarKey: row.avatar_key,
+      sessionVersion: row.session_version,
+    },
+  };
+}
+
+async function notifyUserSessionReplaced(env: Env, phoneNormalized: string): Promise<void> {
+  const channels = await env.DB.prepare(
+    `SELECT channel_id FROM channel_members WHERE phone_normalized = ?`
+  )
+    .bind(phoneNormalized)
+    .all<{ channel_id: string }>();
+
+  for (const ch of channels.results ?? []) {
+    await broadcastToRoom(env, ch.channel_id, {
+      event: "session_replaced",
+      phone: phoneNormalized,
+    });
+  }
+}
+
+async function isMemberOfChannel(
+  env: Env,
+  channelId: string,
+  phoneNormalized: string
+): Promise<{ isMember: boolean; isAdmin: boolean }> {
+  const row = await env.DB.prepare(
+    `SELECT is_admin FROM channel_members WHERE channel_id = ? AND phone_normalized = ? LIMIT 1`
+  )
+    .bind(channelId, phoneNormalized)
+    .first<{ is_admin: number }>();
+  if (!row) return { isMember: false, isAdmin: false };
+  return { isMember: true, isAdmin: row.is_admin === 1 };
+}
+
+async function purgeExpiredPending(env: Env): Promise<number> {
+  const now = Date.now();
+  const expired = await env.DB.prepare(
+    `SELECT id, media_key FROM pending_messages WHERE expires_at <= ? LIMIT 200`
+  )
+    .bind(now)
+    .all<{ id: string; media_key: string | null }>();
+
+  let deletedCount = 0;
+  for (const row of expired.results ?? []) {
+    if (row.media_key) {
+      await env.MEDIA_BUCKET.delete(row.media_key);
+    }
+    await env.DB.prepare(`DELETE FROM pending_messages WHERE id = ?`).bind(row.id).run();
+    deletedCount++;
+  }
+  await env.DB.prepare(`DELETE FROM revoked_tokens WHERE expires_at <= ?`).bind(now).run();
+  return deletedCount;
+}
+
+async function broadcastToRoom(env: Env, channelId: string, payload: unknown): Promise<void> {
+  const stubId = env.ROOM_HUB.idFromName(channelId);
+  const stub = env.ROOM_HUB.get(stubId);
+  await stub.fetch("https://room-hub/broadcast", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method.toUpperCase();
+
+    if (method === "OPTIONS") {
+      return json({ ok: true }, 204, request, env);
+    }
+
+    // Public health check
+    if (path === "/health" && method === "GET") {
+      return json(
+        {
+          ok: true,
+          service: "fenixtalk-server",
+          maxVideoBytes: getMaxVideoBytes(env),
+          maxFileBytes: getMaxFileBytes(env),
+          pendingTtlDays: Math.round(getPendingTtlMs(env) / (24 * 60 * 60 * 1000)),
+        },
+        200,
+        request,
+        env
+      );
+    }
+
+    // User registration bound to Android ID (prevents multi-accounts on the same device)
+    if (path === "/api/auth/register" && method === "POST") {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const username = normalizeUsername(String(body?.username ?? ""));
+      const password = String(body?.password ?? "");
+      const confirmPassword = String(body?.confirmPassword ?? "");
+      const androidId = String(body?.androidId ?? "").trim();
+      const phoneRaw = String(body?.phoneNumber ?? "").trim();
+      const phoneNormalized = normalizePhone(phoneRaw);
+      const displayName = String(body?.displayName ?? "").trim().slice(0, 60) || username;
+      const description = String(body?.description ?? "").trim().slice(0, 200);
+      const avatarKey = String(body?.avatarKey ?? "person").trim().slice(0, 24);
+
+      if (!USERNAME_REGEX.test(username)) {
+        return json(
+          { error: "El usuario debe tener entre 3 y 32 caracteres (letras, números, . _ -)." },
+          400,
+          request,
+          env
+        );
+      }
+      if (password.length < 6 || password.length > 128) {
+        return json({ error: "La contraseña debe tener entre 6 y 128 caracteres." }, 400, request, env);
+      }
+      if (password !== confirmPassword) {
+        return json({ error: "Las contraseñas no coinciden." }, 400, request, env);
+      }
+      if (phoneNormalized.replace(/\D/g, "").length < 6) {
+        return json({ error: "Número de teléfono inválido." }, 400, request, env);
+      }
+      if (androidId.length < 4 || androidId.length > 128) {
+        return json({ error: "No se pudo verificar el identificador del dispositivo." }, 400, request, env);
+      }
+
+      const deviceIdHash = await hashDeviceId(androidId);
+
+      const existingDevice = await env.DB.prepare(
+        `SELECT username FROM users WHERE device_id_hash = ? LIMIT 1`
+      )
+        .bind(deviceIdHash)
+        .first<{ username: string }>();
+      if (existingDevice) {
+        return json(
+          {
+            error: "Este dispositivo ya tiene una cuenta registrada. Inicia sesión con tu usuario y contraseña.",
+            code: "DEVICE_ALREADY_REGISTERED",
+          },
+          409,
+          request,
+          env
+        );
+      }
+
+      const existingUser = await env.DB.prepare(
+        `SELECT username, phone_normalized FROM users WHERE username = ? OR phone_normalized = ? LIMIT 1`
+      )
+        .bind(username, phoneNormalized)
+        .first<{ username: string; phone_normalized: string }>();
+      if (existingUser) {
+        const msg =
+          existingUser.username === username
+            ? "Ese nombre de usuario ya está en uso."
+            : "Ese número de teléfono ya está registrado.";
+        return json({ error: msg, code: "ACCOUNT_EXISTS" }, 409, request, env);
+      }
+
+      const passwordHash = await hashPassword(password);
+      const rawToken = generateOpaqueToken();
+      const tokenHash = await sha256Hex(rawToken);
+      const now = Date.now();
+
+      await env.DB.prepare(
+        `INSERT INTO users (
+           phone_normalized, phone_raw, username, password_hash, device_id_hash,
+           display_name, description, avatar_key, token_hash, session_version, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+      )
+        .bind(
+          phoneNormalized,
+          phoneRaw,
+          username,
+          passwordHash,
+          deviceIdHash,
+          displayName,
+          description,
+          avatarKey,
+          tokenHash,
+          now,
+          now
+        )
+        .run();
+
+      return json(
+        {
+          token: rawToken,
+          user: { phoneNormalized, phoneRaw, username, displayName, description, avatarKey, sessionVersion: 1 },
+          maxVideoBytes: getMaxVideoBytes(env),
+          pendingTtlDays: Math.round(getPendingTtlMs(env) / (24 * 60 * 60 * 1000)),
+        },
+        201,
+        request,
+        env
+      );
+    }
+
+    // Login: updates bound Android ID and invalidates previous device's active session immediately
+    if (path === "/api/auth/login" && method === "POST") {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const username = normalizeUsername(String(body?.username ?? ""));
+      const password = String(body?.password ?? "");
+      const androidId = String(body?.androidId ?? "").trim();
+
+      if (!username || !password || androidId.length < 4 || androidId.length > 128) {
+        return json({ error: "Completa usuario y contraseña." }, 400, request, env);
+      }
+
+      const row = await env.DB.prepare(
+        `SELECT phone_normalized, phone_raw, username, password_hash, device_id_hash,
+                display_name, description, avatar_key, token_hash, session_version
+         FROM users WHERE username = ? LIMIT 1`
+      )
+        .bind(username)
+        .first<{
+          phone_normalized: string;
+          phone_raw: string;
+          username: string;
+          password_hash: string;
+          device_id_hash: string | null;
+          display_name: string;
+          description: string;
+          avatar_key: string;
+          token_hash: string;
+          session_version: number;
+        }>();
+
+      if (!row || !(await verifyPassword(password, row.password_hash))) {
+        return json({ error: "Usuario o contraseña incorrectos." }, 401, request, env);
+      }
+
+      const newDeviceHash = await hashDeviceId(androidId);
+      const replacedOtherDevice =
+        Boolean(row.device_id_hash) && !timingSafeEqualHex(row.device_id_hash ?? "", newDeviceHash);
+
+      const rawToken = generateOpaqueToken();
+      const newTokenHash = await sha256Hex(rawToken);
+      const now = Date.now();
+      const nextSessionVersion = (row.session_version ?? 1) + 1;
+
+      if (replacedOtherDevice && row.token_hash) {
+        await env.DB.prepare(
+          `INSERT OR REPLACE INTO revoked_tokens (token_hash, reason, revoked_at, expires_at)
+           VALUES (?, 'NEW_DEVICE', ?, ?)`
+        )
+          .bind(row.token_hash, now, now + REVOKED_TOKEN_TTL_MS)
+          .run();
+      }
+
+      await env.DB.prepare(
+        `UPDATE users
+         SET device_id_hash = ?, token_hash = ?, session_version = ?, updated_at = ?
+         WHERE phone_normalized = ?`
+      )
+        .bind(newDeviceHash, newTokenHash, nextSessionVersion, now, row.phone_normalized)
+        .run();
+
+      if (replacedOtherDevice) {
+        await notifyUserSessionReplaced(env, row.phone_normalized);
+      }
+
+      return json(
+        {
+          token: rawToken,
+          replacedOtherDevice,
+          user: {
+            phoneNormalized: row.phone_normalized,
+            phoneRaw: row.phone_raw,
+            username: row.username,
+            displayName: row.display_name,
+            description: row.description,
+            avatarKey: row.avatar_key,
+            sessionVersion: nextSessionVersion,
+          },
+          maxVideoBytes: getMaxVideoBytes(env),
+          pendingTtlDays: Math.round(getPendingTtlMs(env) / (24 * 60 * 60 * 1000)),
+        },
+        200,
+        request,
+        env
+      );
+    }
+
+    // All routes below require valid Bearer token matching this device's Android ID
+    const authResult = await authenticateRequest(request, env);
+    if (!authResult.user) {
+      return json(
+        { error: authResult.error ?? "No autorizado.", code: authResult.code ?? "UNAUTHORIZED" },
+        401,
+        request,
+        env
+      );
+    }
+    const authUser = authResult.user;
+
+    if (path === "/api/auth/session" && method === "GET") {
+      return json({ ok: true, user: authUser }, 200, request, env);
+    }
+
+    if (path === "/api/auth/logout" && method === "POST") {
+      const authHeader = request.headers.get("Authorization") ?? "";
+      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      if (token.length >= 32) {
+        const tokenHash = await sha256Hex(token);
+        const now = Date.now();
+        await env.DB.prepare(
+          `INSERT OR REPLACE INTO revoked_tokens (token_hash, reason, revoked_at, expires_at)
+           VALUES (?, 'LOGOUT', ?, ?)`
+        )
+          .bind(tokenHash, now, now + REVOKED_TOKEN_TTL_MS)
+          .run();
+      }
+      const nextTokenHash = await sha256Hex(generateOpaqueToken());
+      await env.DB.prepare(
+        `UPDATE users SET token_hash = ?, updated_at = ? WHERE phone_normalized = ?`
+      )
+        .bind(nextTokenHash, Date.now(), authUser.phoneNormalized)
+        .run();
+      return json({ ok: true }, 200, request, env);
+    }
+
+    // WebSocket upgrade for live voice & instant notifications (works identically in Chat and Radio)
+    const wsMatch = path.match(/^\/ws\/channel\/([^/]+)$/);
+    if (wsMatch && method === "GET") {
+      const channelId = decodeURIComponent(wsMatch[1]);
+      const membership = await isMemberOfChannel(env, channelId, authUser.phoneNormalized);
+      if (!membership.isMember) {
+        return json({ error: "No perteneces a este canal." }, 403, request, env);
+      }
+      const stubId = env.ROOM_HUB.idFromName(channelId);
+      const stub = env.ROOM_HUB.get(stubId);
+      const hubUrl = new URL("https://room-hub/connect");
+      hubUrl.searchParams.set("phone", authUser.phoneNormalized);
+      hubUrl.searchParams.set("name", authUser.displayName);
+      return stub.fetch(hubUrl.toString(), request);
+    }
+
+    // Profile endpoints
+    if (path === "/api/users/me" && method === "GET") {
+      return json({ user: authUser }, 200, request, env);
+    }
+
+    if (path === "/api/users/me" && method === "PUT") {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const displayName = String(body?.displayName ?? authUser.displayName).trim().slice(0, 60);
+      const description = String(body?.description ?? authUser.description).trim().slice(0, 200);
+      const avatarKey = String(body?.avatarKey ?? authUser.avatarKey).trim().slice(0, 24);
+      await env.DB.prepare(
+        `UPDATE users SET display_name = ?, description = ?, avatar_key = ?, updated_at = ?
+         WHERE phone_normalized = ?`
+      )
+        .bind(displayName, description, avatarKey, Date.now(), authUser.phoneNormalized)
+        .run();
+      return json(
+        { user: { ...authUser, displayName, description, avatarKey } },
+        200,
+        request,
+        env
+      );
+    }
+
+    const userLookupMatch = path.match(/^\/api\/users\/([^/]+)$/);
+    if (userLookupMatch && method === "GET") {
+      const phoneNormalized = normalizePhone(decodeURIComponent(userLookupMatch[1]));
+      const row = await env.DB.prepare(
+        `SELECT phone_normalized, phone_raw, display_name, description, avatar_key
+         FROM users WHERE phone_normalized = ? LIMIT 1`
+      )
+        .bind(phoneNormalized)
+        .first<{
+          phone_normalized: string;
+          phone_raw: string;
+          display_name: string;
+          description: string;
+          avatar_key: string;
+        }>();
+      if (!row) return json({ error: "Usuario no encontrado." }, 404, request, env);
+      return json(
+        {
+          user: {
+            phoneNormalized: row.phone_normalized,
+            phoneRaw: row.phone_raw,
+            displayName: row.display_name,
+            description: row.description,
+            avatarKey: row.avatar_key,
+          },
+        },
+        200,
+        request,
+        env
+      );
+    }
+
+    // Channel creation & sync
+    if (path === "/api/channels" && method === "POST") {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const channelId = String(body?.id ?? crypto.randomUUID()).trim().slice(0, 80);
+      const code = String(body?.code ?? "CH-01").trim().slice(0, 24);
+      const name = String(body?.name ?? "").trim().slice(0, 80);
+      const description = String(body?.description ?? "").trim().slice(0, 240);
+      const iconKey = String(body?.iconKey ?? "public").trim().slice(0, 24);
+      const isPrivate = body?.isPrivate ? 1 : 0;
+      const isDirect = body?.isDirect ? 1 : 0;
+      const memberPhones = Array.isArray(body?.memberPhones)
+        ? body.memberPhones.map((p) => normalizePhone(String(p))).filter((p) => p.length >= 6)
+        : [];
+
+      if (!name) return json({ error: "El nombre del canal es obligatorio." }, 400, request, env);
+
+      const now = Date.now();
+      await env.DB.prepare(
+        `INSERT INTO channels (id, code, name, description, icon_key, is_private, is_direct, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           description = excluded.description,
+           icon_key = excluded.icon_key`
+      )
+        .bind(channelId, code, name, description, iconKey, isPrivate, isDirect, authUser.phoneNormalized, now)
+        .run();
+
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO channel_members (channel_id, phone_normalized, is_admin, joined_at)
+         VALUES (?, ?, 1, ?)`
+      )
+        .bind(channelId, authUser.phoneNormalized, now)
+        .run();
+
+      for (const memberPhone of memberPhones) {
+        if (memberPhone === authUser.phoneNormalized) continue;
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO channel_members (channel_id, phone_normalized, is_admin, joined_at)
+           VALUES (?, ?, 0, ?)`
+        )
+          .bind(channelId, memberPhone, now)
+          .run();
+      }
+
+      return json({ channelId, ok: true }, 201, request, env);
+    }
+
+    if (path === "/api/channels/mine" && method === "GET") {
+      const channels = await env.DB.prepare(
+        `SELECT c.id, c.code, c.name, c.description, c.icon_key, c.is_private, c.is_direct, cm.is_admin
+         FROM channels c
+         INNER JOIN channel_members cm ON cm.channel_id = c.id
+         WHERE cm.phone_normalized = ?
+         ORDER BY c.created_at DESC`
+      )
+        .bind(authUser.phoneNormalized)
+        .all();
+      return json({ channels: channels.results ?? [] }, 200, request, env);
+    }
+
+    const addMemberMatch = path.match(/^\/api\/channels\/([^/]+)\/members$/);
+    if (addMemberMatch && method === "POST") {
+      const channelId = decodeURIComponent(addMemberMatch[1]);
+      const membership = await isMemberOfChannel(env, channelId, authUser.phoneNormalized);
+      if (!membership.isAdmin) {
+        return json({ error: "Solo administradores pueden añadir miembros." }, 403, request, env);
+      }
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const memberPhone = normalizePhone(String(body?.phoneNumber ?? ""));
+      const isAdmin = body?.isAdmin ? 1 : 0;
+      if (memberPhone.replace(/\D/g, "").length < 6) {
+        return json({ error: "Número inválido." }, 400, request, env);
+      }
+      await env.DB.prepare(
+        `INSERT INTO channel_members (channel_id, phone_normalized, is_admin, joined_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(channel_id, phone_normalized) DO UPDATE SET is_admin = excluded.is_admin`
+      )
+        .bind(channelId, memberPhone, isAdmin, Date.now())
+        .run();
+      return json({ ok: true }, 200, request, env);
+    }
+
+    const removeMemberMatch = path.match(/^\/api\/channels\/([^/]+)\/members\/([^/]+)$/);
+    if (removeMemberMatch && method === "DELETE") {
+      const channelId = decodeURIComponent(removeMemberMatch[1]);
+      const targetPhone = normalizePhone(decodeURIComponent(removeMemberMatch[2]));
+      const membership = await isMemberOfChannel(env, channelId, authUser.phoneNormalized);
+      if (!membership.isAdmin && targetPhone !== authUser.phoneNormalized) {
+        return json({ error: "No tienes permiso para eliminar este usuario." }, 403, request, env);
+      }
+      await env.DB.prepare(
+        `DELETE FROM channel_members WHERE channel_id = ? AND phone_normalized = ?`
+      )
+        .bind(channelId, targetPhone)
+        .run();
+      return json({ ok: true }, 200, request, env);
+    }
+
+    // Ephemeral media upload to R2 (videos strictly <= 5 MB)
+    if (path === "/api/media/upload" && method === "POST") {
+      const mimeType = (request.headers.get("X-Media-Mime") || request.headers.get("Content-Type") || "application/octet-stream").toLowerCase();
+      const rawFileName = (request.headers.get("X-Media-Name") || "archivo").slice(0, 120);
+      const declaredLength = Number(request.headers.get("Content-Length") || "0");
+      const maxVideo = getMaxVideoBytes(env);
+      const maxFile = getMaxFileBytes(env);
+
+      if (mimeType.startsWith("video/") && declaredLength > maxVideo) {
+        return json({ error: "Los videos no pueden superar los 5 MB." }, 413, request, env);
+      }
+      if (declaredLength > maxFile) {
+        return json({ error: "El archivo supera el tamaño máximo permitido." }, 413, request, env);
+      }
+
+      const bytes = await request.arrayBuffer();
+      if (bytes.byteLength === 0) {
+        return json({ error: "Archivo vacío." }, 400, request, env);
+      }
+      if (mimeType.startsWith("video/") && bytes.byteLength > maxVideo) {
+        return json({ error: "Los videos no pueden superar los 5 MB." }, 413, request, env);
+      }
+      if (bytes.byteLength > maxFile) {
+        return json({ error: "El archivo supera el tamaño máximo permitido." }, 413, request, env);
+      }
+
+      const mediaKey = `ephemeral/${crypto.randomUUID()}`;
+      const expiresAt = Date.now() + getPendingTtlMs(env);
+      await env.MEDIA_BUCKET.put(mediaKey, bytes, {
+        httpMetadata: { contentType: mimeType },
+        customMetadata: {
+          ownerPhone: authUser.phoneNormalized,
+          originalName: rawFileName,
+          expiresAt: String(expiresAt),
+        },
+      });
+
+      return json(
+        { mediaKey, sizeBytes: bytes.byteLength, mimeType, fileName: rawFileName, expiresAt },
+        201,
+        request,
+        env
+      );
+    }
+
+    // Authenticated download for ephemeral media referenced by a pending message
+    const mediaMatch = path.match(/^\/api\/media\/(ephemeral\/[A-Za-z0-9-]+)$/);
+    if (mediaMatch && method === "GET") {
+      const mediaKey = mediaMatch[1];
+      const allowed = await env.DB.prepare(
+        `SELECT pm.id FROM pending_messages pm
+         INNER JOIN channel_members cm ON cm.channel_id = pm.channel_id
+         WHERE pm.media_key = ? AND cm.phone_normalized = ?
+         LIMIT 1`
+      )
+        .bind(mediaKey, authUser.phoneNormalized)
+        .first<{ id: string }>();
+
+      if (!allowed) {
+        return json({ error: "Archivo no disponible o ya entregado." }, 404, request, env);
+      }
+      const object = await env.MEDIA_BUCKET.get(mediaKey);
+      if (!object) {
+        return json({ error: "Archivo eliminado o expirado." }, 404, request, env);
+      }
+      const headers = new Headers();
+      headers.set("Content-Type", object.httpMetadata?.contentType ?? "application/octet-stream");
+      headers.set("Cache-Control", "no-store");
+      headers.set("X-Content-Type-Options", "nosniff");
+      return new Response(object.body, { status: 200, headers });
+    }
+
+    // Send ephemeral message (stored ONLY until every recipient acknowledges delivery or 3 days elapse)
+    if (path === "/api/messages" && method === "POST") {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const channelId = String(body?.channelId ?? "").trim();
+      const msgType = String(body?.type ?? "TEXT").trim().toUpperCase();
+      const textContent = String(body?.textContent ?? "").slice(0, 4000);
+      const mediaKey = body?.mediaKey ? String(body.mediaKey).trim() : null;
+      const mediaName = body?.mediaName ? String(body.mediaName).trim().slice(0, 120) : null;
+      const mediaMime = body?.mediaMime ? String(body.mediaMime).trim().slice(0, 100) : null;
+      const mediaSize = Number(body?.mediaSize ?? 0);
+      const audioDurationMs = Number(body?.audioDurationMs ?? 0);
+
+      if (!channelId) return json({ error: "channelId obligatorio." }, 400, request, env);
+      const membership = await isMemberOfChannel(env, channelId, authUser.phoneNormalized);
+      if (!membership.isMember) {
+        return json({ error: "No perteneces a este canal." }, 403, request, env);
+      }
+      if (mediaMime?.toLowerCase().startsWith("video/") && mediaSize > getMaxVideoBytes(env)) {
+        return json({ error: "Los videos no pueden superar los 5 MB." }, 413, request, env);
+      }
+
+      const recipients = await env.DB.prepare(
+        `SELECT phone_normalized FROM channel_members
+         WHERE channel_id = ? AND phone_normalized != ?`
+      )
+        .bind(channelId, authUser.phoneNormalized)
+        .all<{ phone_normalized: string }>();
+
+      const recipientPhones = (recipients.results ?? []).map((r) => r.phone_normalized);
+      const now = Date.now();
+      const expiresAt = now + getPendingTtlMs(env);
+      const messageId = crypto.randomUUID();
+
+      // If no other recipients exist yet, delete any uploaded temp media immediately
+      if (recipientPhones.length === 0) {
+        if (mediaKey) {
+          await env.MEDIA_BUCKET.delete(mediaKey);
+        }
+        return json({ id: messageId, deliveredImmediately: true, pendingRecipients: 0 }, 200, request, env);
+      }
+
+      await env.DB.prepare(
+        `INSERT INTO pending_messages (
+          id, channel_id, sender_phone, sender_name, msg_type, text_content,
+          media_key, media_name, media_mime, media_size, audio_duration_ms, created_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          messageId,
+          channelId,
+          authUser.phoneNormalized,
+          authUser.displayName,
+          msgType,
+          textContent,
+          mediaKey,
+          mediaName,
+          mediaMime,
+          mediaSize,
+          audioDurationMs,
+          now,
+          expiresAt
+        )
+        .run();
+
+      const deliveryBatch = recipientPhones.map((phone) =>
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO pending_deliveries (message_id, recipient_phone, created_at)
+           VALUES (?, ?, ?)`
+        ).bind(messageId, phone, now)
+      );
+      await env.DB.batch(deliveryBatch);
+
+      // Push real-time notification to all online peers in this channel (Chat AND Radio modes)
+      await broadcastToRoom(env, channelId, {
+        event: "new_message",
+        message: {
+          id: messageId,
+          channelId,
+          senderPhone: authUser.phoneNormalized,
+          senderName: authUser.displayName,
+          type: msgType,
+          textContent,
+          mediaKey,
+          mediaName,
+          mediaMime,
+          mediaSize,
+          audioDurationMs,
+          createdAt: now,
+          expiresAt,
+        },
+      });
+
+      if (msgType === "TOQUE") {
+        await broadcastToRoom(env, channelId, {
+          event: "toque",
+          id: messageId,
+          channelId,
+          senderPhone: authUser.phoneNormalized,
+          senderName: authUser.displayName,
+          durationMs: 10000,
+          createdAt: now,
+        });
+      }
+
+      return json(
+        { id: messageId, pendingRecipients: recipientPhones.length, expiresAt },
+        201,
+        request,
+        env
+      );
+    }
+
+    // Fetch pending undelivered messages for the current user
+    if (path === "/api/messages/pending" && method === "GET") {
+      await purgeExpiredPending(env);
+      const pending = await env.DB.prepare(
+        `SELECT pm.id, pm.channel_id AS channelId, pm.sender_phone AS senderPhone,
+                pm.sender_name AS senderName, pm.msg_type AS type, pm.text_content AS textContent,
+                pm.media_key AS mediaKey, pm.media_name AS mediaName, pm.media_mime AS mediaMime,
+                pm.media_size AS mediaSize, pm.audio_duration_ms AS audioDurationMs,
+                pm.created_at AS createdAt, pm.expires_at AS expiresAt
+         FROM pending_deliveries pd
+         INNER JOIN pending_messages pm ON pm.id = pd.message_id
+         WHERE pd.recipient_phone = ? AND pm.expires_at > ?
+         ORDER BY pm.created_at ASC`
+      )
+        .bind(authUser.phoneNormalized, Date.now())
+        .all();
+
+      return json({ messages: pending.results ?? [] }, 200, request, env);
+    }
+
+    // Delivery acknowledgement: delete message & R2 media IMMEDIATELY when all recipients have received it
+    const ackMatch = path.match(/^\/api\/messages\/([^/]+)\/ack$/);
+    if (ackMatch && method === "POST") {
+      const messageId = decodeURIComponent(ackMatch[1]);
+      await env.DB.prepare(
+        `DELETE FROM pending_deliveries WHERE message_id = ? AND recipient_phone = ?`
+      )
+        .bind(messageId, authUser.phoneNormalized)
+        .run();
+
+      const remainingRow = await env.DB.prepare(
+        `SELECT COUNT(*) AS remaining FROM pending_deliveries WHERE message_id = ?`
+      )
+        .bind(messageId)
+        .first<{ remaining: number }>();
+
+      const remaining = remainingRow?.remaining ?? 0;
+      let purgedFromServer = false;
+
+      if (remaining === 0) {
+        const msgRow = await env.DB.prepare(
+          `SELECT media_key FROM pending_messages WHERE id = ? LIMIT 1`
+        )
+          .bind(messageId)
+          .first<{ media_key: string | null }>();
+
+        if (msgRow?.media_key) {
+          await env.MEDIA_BUCKET.delete(msgRow.media_key);
+        }
+        await env.DB.prepare(`DELETE FROM pending_messages WHERE id = ?`).bind(messageId).run();
+        purgedFromServer = true;
+      }
+
+      return json({ ok: true, remaining, purgedFromServer }, 200, request, env);
+    }
+
+    // Real-time ephemeral toque control signal: supports ONLY "toque_accepted" and "toque_cancel".
+    // Declining ("No me interesa") is intentionally silent and never transmitted.
+    if (path === "/api/toque/signal" && method === "POST") {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const channelId = String(body?.channelId ?? "").trim();
+      const toqueId = String(body?.id ?? "").trim().slice(0, 120);
+      const event = String(body?.event ?? "").trim();
+
+      if (!channelId || (event !== "toque_accepted" && event !== "toque_cancel")) {
+        return json({ error: "Señal de toque inválida." }, 400, request, env);
+      }
+      const membership = await isMemberOfChannel(env, channelId, authUser.phoneNormalized);
+      if (!membership.isMember) {
+        return json({ error: "No perteneces a este canal." }, 403, request, env);
+      }
+
+      await broadcastToRoom(env, channelId, {
+        event,
+        id: toqueId,
+        channelId,
+        responderPhone: authUser.phoneNormalized,
+        responderName: authUser.displayName,
+        createdAt: Date.now(),
+      });
+
+      return json({ ok: true }, 200, request, env);
+    }
+
+    return json({ error: "Ruta no encontrada." }, 404, request, env);
+  },
+
+  // Hourly cron: remove any pending message & R2 media older than 3 days
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(purgeExpiredPending(env));
+  },
+};
+
+/**
+ * Durable Object holding live WebSockets for one channel.
+ * Live voice audio and speaking events are relayed purely in memory
+ * so nothing is written to disk and both Chat and Radio views stay in sync.
+ */
+export class RoomHub implements DurableObject {
+  private sessions = new Map<WebSocket, { phone: string; name: string }>();
+
+  constructor(private readonly state: DurableObjectState) {}
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (url.pathname === "/broadcast" && request.method === "POST") {
+      const payload = await request.text();
+      this.broadcast(payload);
+      return new Response("ok", { status: 200 });
+    }
+
+    if (url.pathname === "/connect") {
+      const upgradeHeader = request.headers.get("Upgrade");
+      if (upgradeHeader !== "websocket") {
+        return new Response("Se esperaba WebSocket", { status: 426 });
+      }
+      const phone = url.searchParams.get("phone") ?? "";
+      const name = url.searchParams.get("name") ?? "";
+
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      server.accept();
+
+      this.sessions.set(server, { phone, name });
+
+      server.addEventListener("message", (evt) => {
+        // Relay live audio frames / speaking indicators in memory to all OTHER peers
+        if (typeof evt.data === "string") {
+          this.broadcast(evt.data, server);
+        } else if (evt.data instanceof ArrayBuffer) {
+          this.broadcastBinary(evt.data, server);
+        }
+      });
+
+      const cleanup = () => {
+        this.sessions.delete(server);
+      };
+      server.addEventListener("close", cleanup);
+      server.addEventListener("error", cleanup);
+
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    return new Response("Not found", { status: 404 });
+  }
+
+  private broadcast(message: string, exclude?: WebSocket): void {
+    for (const socket of this.sessions.keys()) {
+      if (socket === exclude) continue;
+      try {
+        socket.send(message);
+      } catch {
+        this.sessions.delete(socket);
+      }
+    }
+  }
+
+  private broadcastBinary(frame: ArrayBuffer, exclude?: WebSocket): void {
+    for (const socket of this.sessions.keys()) {
+      if (socket === exclude) continue;
+      try {
+        socket.send(frame);
+      } catch {
+        this.sessions.delete(socket);
+      }
+    }
+  }
+}

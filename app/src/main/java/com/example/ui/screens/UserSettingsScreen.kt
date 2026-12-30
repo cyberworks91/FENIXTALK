@@ -1,0 +1,760 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.local.AppThemeMode
+import com.example.data.local.AvatarOption
+import com.example.data.local.NotificationToneOption
+import com.example.data.local.UserProfile
+import com.example.data.remote.ServerConnectionStatus
+import com.example.ui.components.UserAvatarImage
+import com.example.ui.components.avatarIconFor
+import com.example.ui.theme.AnodizedSurface
+import com.example.ui.theme.DangerCoral
+import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.PanelElevated
+import com.example.ui.theme.RadioEmerald
+import com.example.ui.theme.SignalAmber
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TextTertiary
+
+@Composable
+fun UserSettingsScreen(
+    profile: UserProfile,
+    serverUrl: String,
+    serverStatus: ServerConnectionStatus,
+    onBack: () -> Unit,
+    onPickProfilePhoto: () -> Unit,
+    onClearProfilePhoto: () -> Unit,
+    onOpenMicSettings: () -> Unit,
+    onChangeThemeMode: (AppThemeMode) -> Unit,
+    onReconnectServer: () -> Unit,
+    onPreviewTone: (String) -> Unit,
+    onSaveProfile: (name: String, phone: String, avatarKey: String, toneKey: String, description: String) -> Unit,
+    onToggleHoldMode: (Boolean) -> Unit,
+    onLogout: () -> Unit,
+    onDeleteAccountRequest: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+
+    var name by remember(profile.displayName) { mutableStateOf(profile.displayName) }
+    var phone by remember(profile.phoneNumber) { mutableStateOf(profile.phoneNumber) }
+    var description by remember(profile.description) { mutableStateOf(profile.description) }
+    var selectedAvatar by remember(profile.avatarKey) { mutableStateOf(profile.avatarKey) }
+    var selectedTone by remember(profile.notificationToneKey) { mutableStateOf(profile.notificationToneKey) }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = SignalAmber,
+        unfocusedBorderColor = HairlineBorder,
+        focusedLabelColor = SignalAmber,
+        unfocusedLabelColor = TextSecondary,
+        focusedTextColor = TextPrimary,
+        unfocusedTextColor = TextPrimary,
+        cursorColor = SignalAmber,
+        focusedContainerColor = PanelElevated,
+        unfocusedContainerColor = PanelElevated
+    )
+
+    val hasCustomPhoto = profile.avatarPhotoPath.isNotBlank()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBg)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 600.dp)
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            // Top bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("user_settings_back")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Volver",
+                            tint = TextPrimary
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "Mi usuario y ajustes",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "Perfil, apariencia, micrófono y servidor",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+                Button(
+                    onClick = {
+                        onSaveProfile(name, phone, selectedAvatar, selectedTone, description)
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SignalAmber,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .testTag("user_save_button_top")
+                ) {
+                    Text("Guardar", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Avatar photo & icon picker card
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = AnodizedSurface,
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        UserAvatarImage(
+                            profile = profile.copy(avatarKey = selectedAvatar),
+                            size = 86.dp,
+                            borderWidth = 2.5.dp,
+                            borderColor = SignalAmber,
+                            iconSize = 42.dp
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = onPickProfilePhoto,
+                                border = BorderStroke(1.dp, SignalAmber.copy(alpha = 0.7f)),
+                                modifier = Modifier.testTag("upload_profile_photo_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhotoLibrary,
+                                    contentDescription = null,
+                                    tint = SignalAmber,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (hasCustomPhoto) "Cambiar foto" else "Subir foto",
+                                    color = SignalAmber,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (hasCustomPhoto) {
+                                OutlinedButton(
+                                    onClick = onClearProfilePhoto,
+                                    border = BorderStroke(1.dp, DangerCoral.copy(alpha = 0.5f)),
+                                    modifier = Modifier.testTag("remove_profile_photo_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = DangerCoral,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Quitar", color = DangerCoral)
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "O elige un icono de usuario",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary
+                            )
+                            if (hasCustomPhoto) {
+                                Text(
+                                    text = "Usando foto",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RadioEmerald
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val avatarRows = remember { AvatarOption.entries.chunked(4) }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            avatarRows.forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowItems.forEach { option ->
+                                        val active = !hasCustomPhoto && selectedAvatar == option.key
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = if (active) SignalAmber.copy(alpha = 0.2f) else PanelElevated,
+                                            border = BorderStroke(
+                                                width = if (active) 1.5.dp else 1.dp,
+                                                color = if (active) SignalAmber else HairlineBorder
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable {
+                                                    selectedAvatar = option.key
+                                                    if (hasCustomPhoto) onClearProfilePhoto()
+                                                }
+                                                .testTag("avatar_option_${option.key}")
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = avatarIconFor(option),
+                                                    contentDescription = option.label,
+                                                    tint = if (active) SignalAmber else TextSecondary,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                                Spacer(modifier = Modifier.height(3.dp))
+                                                Text(
+                                                    text = option.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (active) TextPrimary else TextTertiary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Prominent Microphone Settings button card
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = AnodizedSurface,
+                    border = BorderStroke(1.5.dp, SignalAmber.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable(onClick = onOpenMicSettings)
+                        .testTag("open_mic_settings_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .background(SignalAmber.copy(alpha = 0.16f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = null,
+                                tint = SignalAmber,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Ajustes de micrófono",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = TextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Filtro: ${profile.micSettings.voiceFilter.label} • Ganancia ${profile.micSettings.gainPercent.toInt()}% • ${if (profile.micSettings.highQualityAudio) "HD" else "Estándar"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Abrir ajustes de micrófono",
+                            tint = SignalAmber,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+
+                // Appearance (Dark / Light / Auto)
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = AnodizedSurface,
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "Apariencia de la aplicación",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Elige entre tema oscuro, claro o automático del sistema.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AppThemeMode.entries.forEach { mode ->
+                                val selected = profile.themeMode == mode
+                                val icon = when (mode) {
+                                    AppThemeMode.AUTO -> Icons.Rounded.BrightnessAuto
+                                    AppThemeMode.DARK -> Icons.Rounded.DarkMode
+                                    AppThemeMode.LIGHT -> Icons.Rounded.LightMode
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (selected) SignalAmber.copy(alpha = 0.18f) else PanelElevated,
+                                    border = BorderStroke(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) SignalAmber else HairlineBorder
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { onChangeThemeMode(mode) }
+                                        .testTag("theme_mode_${mode.key}")
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = mode.label,
+                                            tint = if (selected) SignalAmber else TextSecondary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = mode.label,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = if (selected) SignalAmber else TextPrimary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Identity fields card
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = AnodizedSurface,
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Datos de tu perfil",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = it },
+                            label = { Text("Nombre o indicativo") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = fieldColors,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("user_name_input")
+                        )
+                        OutlinedTextField(
+                            value = phone,
+                            onValueChange = { phone = it },
+                            label = { Text("Tu número de teléfono") },
+                            placeholder = { Text("+52 55 0000 0000") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = fieldColors,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("user_phone_input")
+                        )
+                        OutlinedTextField(
+                            value = description,
+                            onValueChange = { description = it },
+                            label = { Text("Descripción o estado") },
+                            placeholder = { Text("Ej: Disponible por radio") },
+                            maxLines = 2,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = fieldColors,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("user_description_input")
+                        )
+                    }
+                }
+
+                // Radio & notification tone card
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = AnodizedSurface,
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Mantener para hablar",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = if (profile.holdToTalk) "Presiona sin soltar el micrófono" else "Toca una vez para abrir/cerrar",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = profile.holdToTalk,
+                                onCheckedChange = onToggleHoldMode,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = SignalAmber
+                                )
+                            )
+                        }
+
+                        Text(
+                            text = "Tono de notificación",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = PanelElevated,
+                            border = BorderStroke(1.dp, HairlineBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(6.dp)) {
+                                NotificationToneOption.entries.forEach { tone ->
+                                    val isSelected = selectedTone == tone.key
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (isSelected) RadioEmerald.copy(alpha = 0.14f) else Color.Transparent)
+                                            .clickable {
+                                                selectedTone = tone.key
+                                                onPreviewTone(tone.key)
+                                            }
+                                            .testTag("tone_option_${tone.key}")
+                                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = if (tone == NotificationToneOption.SILENT) {
+                                                    Icons.Rounded.NotificationsOff
+                                                } else {
+                                                    Icons.Rounded.NotificationsActive
+                                                },
+                                                contentDescription = null,
+                                                tint = if (isSelected) RadioEmerald else TextTertiary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Text(
+                                                text = tone.label,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                                ),
+                                                color = if (isSelected) RadioEmerald else TextPrimary
+                                            )
+                                        }
+                                        if (tone != NotificationToneOption.SILENT) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.VolumeUp,
+                                                contentDescription = "Probar tono",
+                                                tint = if (isSelected) RadioEmerald else TextTertiary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Cloudflare server section
+                val statusColor = when (serverStatus) {
+                    ServerConnectionStatus.CONNECTED -> RadioEmerald
+                    ServerConnectionStatus.CONNECTING -> SignalAmber
+                    ServerConnectionStatus.ERROR -> DangerCoral
+                    ServerConnectionStatus.UNCONFIGURED -> TextTertiary
+                }
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = AnodizedSurface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (serverStatus == ServerConnectionStatus.CONNECTED) RadioEmerald.copy(alpha = 0.5f) else HairlineBorder
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Cloud,
+                                    contentDescription = null,
+                                    tint = statusColor,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Servidor Cloudflare",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary
+                                )
+                            }
+                            Text(
+                                text = serverStatus.label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = statusColor
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = PanelElevated,
+                            border = BorderStroke(1.dp, HairlineBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = serverUrl,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "FenixTalk funciona siempre con este único servidor. Los mensajes y archivos se borran al entregarse o tras 3 días. Videos máx. 5 MB.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextTertiary
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onReconnectServer,
+                            border = BorderStroke(1.dp, SignalAmber.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("cloudflare_connect_button")
+                        ) {
+                            Text(
+                                text = "Probar conexión",
+                                color = SignalAmber,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                // Account actions
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = AnodizedSurface,
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                onSaveProfile(name, phone, selectedAvatar, selectedTone, description)
+                                onBack()
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SignalAmber,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("user_save_button")
+                        ) {
+                            Text("Guardar cambios", fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = onLogout,
+                            border = BorderStroke(1.dp, HairlineBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("logout_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Cerrar sesión", fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = onDeleteAccountRequest,
+                            border = BorderStroke(1.dp, DangerCoral.copy(alpha = 0.65f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerCoral),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("delete_account_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteForever,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Eliminar cuenta", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+}

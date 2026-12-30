@@ -1,0 +1,6 @@
+{
+  "name": "FenixTalk",
+  "description": "Walkie-talkie con canales públicos y privados, contacto por número de teléfono, chat, filtros de voz y envío de archivos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

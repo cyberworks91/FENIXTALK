@@ -1,0 +1,32 @@
+name = "fenixtalk-server"
+main = "src/index.ts"
+compatibility_date = "2025-01-15"
+
+[vars]
+MAX_VIDEO_BYTES = "5242880"
+MAX_FILE_BYTES = "15728640"
+PENDING_TTL_MS = "259200000"
+
+# Configure with: wrangler d1 create fenixtalk-db
+[[d1_databases]]
+binding = "DB"
+database_name = "fenixtalk-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+# Configure with: wrangler r2 bucket create fenixtalk-media
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "fenixtalk-media"
+
+# Real-time WebSocket hub per channel (zero disk storage for live voice frames)
+[[durable_objects.bindings]]
+name = "ROOM_HUB"
+class_name = "RoomHub"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["RoomHub"]
+
+# Hourly automatic purge of pending messages & media older than 3 days
+[triggers]
+crons = ["0 * * * *"]
