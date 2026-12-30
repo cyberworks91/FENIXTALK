@@ -20,7 +20,7 @@ class_name = "RoomHub"
 
 [[migrations]]
 tag = "v1"
-new_classes = ["RoomHub"]
+new_sqlite_classes = ["RoomHub"]
 
 # Hourly automatic purge of pending messages & media older than 3 days
 [triggers]
