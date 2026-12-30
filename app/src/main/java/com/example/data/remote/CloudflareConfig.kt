@@ -5,9 +5,8 @@ import java.net.URLEncoder
 object CloudflareConfig {
     /**
      * Único servidor Cloudflare de FenixTalk para toda la aplicación.
-     * Reemplaza "tu-subdominio" por tu subdominio real al desplegar fenixtalk-server.
      */
-    const val SERVER_URL: String = "https://fenixtalk-server.tu-subdominio.workers.dev"
+    const val SERVER_URL: String = "https://fenixtalk-server.tu-sitio.workers.dev"
 
     const val MAX_VIDEO_BYTES: Long = 5L * 1024L * 1024L // 5 MB hard limit for videos
     const val MAX_FILE_BYTES: Long = 15L * 1024L * 1024L // 15 MB limit for other files

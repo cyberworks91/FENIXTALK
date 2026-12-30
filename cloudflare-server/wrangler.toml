@@ -7,16 +7,11 @@ MAX_VIDEO_BYTES = "5242880"
 MAX_FILE_BYTES = "15728640"
 PENDING_TTL_MS = "259200000"
 
-# Configure with: wrangler d1 create fenixtalk-db
+# D1 database stores users, channels, pending messages, and temporary chunked media (no R2 needed)
 [[d1_databases]]
 binding = "DB"
 database_name = "fenixtalk-db"
 database_id = "8d1934c3-3b8b-4d67-bafe-2394e263bbd2"
-
-# Configure with: wrangler r2 bucket create fenixtalk-media
-[[r2_buckets]]
-binding = "MEDIA_BUCKET"
-bucket_name = "fenixtalk-media"
 
 # Real-time WebSocket hub per channel (zero disk storage for live voice frames)
 [[durable_objects.bindings]]

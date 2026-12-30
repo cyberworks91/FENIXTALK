@@ -1,6 +1,5 @@
 export interface Env {
   DB: D1Database;
-  MEDIA_BUCKET: R2Bucket;
   ROOM_HUB: DurableObjectNamespace;
   MAX_VIDEO_BYTES: string;
   MAX_FILE_BYTES: string;
@@ -21,6 +20,8 @@ interface AuthUser {
 const DEFAULT_MAX_VIDEO_BYTES = 5 * 1024 * 1024; // 5 MB
 const DEFAULT_MAX_FILE_BYTES = 15 * 1024 * 1024; // 15 MB
 const DEFAULT_PENDING_TTL_MS = 3 * 24 * 60 * 60 * 1000; // 3 days
+const MEDIA_CHUNK_RAW_BYTES = 700_000; // ~933 KB base64, safely under D1 row limits
+const MEDIA_READ_PAGE_SIZE = 4;
 
 function getMaxVideoBytes(env: Env): number {
   const n = Number(env.MAX_VIDEO_BYTES);
@@ -278,7 +279,69 @@ async function isMemberOfChannel(
   return { isMember: true, isAdmin: row.is_admin === 1 };
 }
 
+let mediaTablesReady = false;
+
+async function ensureMediaTables(env: Env): Promise<void> {
+  if (mediaTablesReady) return;
+  await env.DB.batch([
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS ephemeral_media (
+         media_key TEXT PRIMARY KEY,
+         owner_phone TEXT NOT NULL,
+         original_name TEXT NOT NULL,
+         mime_type TEXT NOT NULL,
+         size_bytes INTEGER NOT NULL,
+         total_chunks INTEGER NOT NULL,
+         created_at INTEGER NOT NULL,
+         expires_at INTEGER NOT NULL
+       )`
+    ),
+    env.DB.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_ephemeral_media_expires
+         ON ephemeral_media(expires_at)`
+    ),
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS ephemeral_media_chunks (
+         media_key TEXT NOT NULL,
+         chunk_index INTEGER NOT NULL,
+         chunk_data TEXT NOT NULL,
+         PRIMARY KEY (media_key, chunk_index),
+         FOREIGN KEY (media_key) REFERENCES ephemeral_media(media_key) ON DELETE CASCADE
+       )`
+    ),
+  ]);
+  mediaTablesReady = true;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const sliceSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += sliceSize) {
+    const sub = bytes.subarray(i, Math.min(i + sliceSize, bytes.length));
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+async function deleteEphemeralMedia(env: Env, mediaKey: string): Promise<void> {
+  await ensureMediaTables(env);
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM ephemeral_media_chunks WHERE media_key = ?`).bind(mediaKey),
+    env.DB.prepare(`DELETE FROM ephemeral_media WHERE media_key = ?`).bind(mediaKey),
+  ]);
+}
+
 async function purgeExpiredPending(env: Env): Promise<number> {
+  await ensureMediaTables(env);
   const now = Date.now();
   const expired = await env.DB.prepare(
     `SELECT id, media_key FROM pending_messages WHERE expires_at <= ? LIMIT 200`
@@ -289,11 +352,23 @@ async function purgeExpiredPending(env: Env): Promise<number> {
   let deletedCount = 0;
   for (const row of expired.results ?? []) {
     if (row.media_key) {
-      await env.MEDIA_BUCKET.delete(row.media_key);
+      await deleteEphemeralMedia(env, row.media_key);
     }
     await env.DB.prepare(`DELETE FROM pending_messages WHERE id = ?`).bind(row.id).run();
     deletedCount++;
   }
+
+  // Also purge orphaned uploaded media whose TTL elapsed without being attached to a message
+  const expiredMedia = await env.DB.prepare(
+    `SELECT media_key FROM ephemeral_media WHERE expires_at <= ? LIMIT 200`
+  )
+    .bind(now)
+    .all<{ media_key: string }>();
+
+  for (const row of expiredMedia.results ?? []) {
+    await deleteEphemeralMedia(env, row.media_key);
+  }
+
   await env.DB.prepare(`DELETE FROM revoked_tokens WHERE expires_at <= ?`).bind(now).run();
   return deletedCount;
 }
@@ -324,6 +399,7 @@ export default {
         {
           ok: true,
           service: "fenixtalk-server",
+          mediaStorage: "d1",
           maxVideoBytes: getMaxVideoBytes(env),
           maxFileBytes: getMaxFileBytes(env),
           pendingTtlDays: Math.round(getPendingTtlMs(env) / (24 * 60 * 60 * 1000)),
@@ -735,7 +811,7 @@ export default {
       return json({ ok: true }, 200, request, env);
     }
 
-    // Ephemeral media upload to R2 (videos strictly <= 5 MB)
+    // Ephemeral media upload to D1 in safe base64 chunks (videos strictly <= 5 MB, no R2 needed)
     if (path === "/api/media/upload" && method === "POST") {
       const mimeType = (request.headers.get("X-Media-Mime") || request.headers.get("Content-Type") || "application/octet-stream").toLowerCase();
       const rawFileName = (request.headers.get("X-Media-Name") || "archivo").slice(0, 120);
@@ -750,27 +826,54 @@ export default {
         return json({ error: "El archivo supera el tamaño máximo permitido." }, 413, request, env);
       }
 
-      const bytes = await request.arrayBuffer();
-      if (bytes.byteLength === 0) {
+      const buffer = await request.arrayBuffer();
+      if (buffer.byteLength === 0) {
         return json({ error: "Archivo vacío." }, 400, request, env);
       }
-      if (mimeType.startsWith("video/") && bytes.byteLength > maxVideo) {
+      if (mimeType.startsWith("video/") && buffer.byteLength > maxVideo) {
         return json({ error: "Los videos no pueden superar los 5 MB." }, 413, request, env);
       }
-      if (bytes.byteLength > maxFile) {
+      if (buffer.byteLength > maxFile) {
         return json({ error: "El archivo supera el tamaño máximo permitido." }, 413, request, env);
       }
 
+      await ensureMediaTables(env);
+      const bytes = new Uint8Array(buffer);
+      const totalChunks = Math.ceil(bytes.byteLength / MEDIA_CHUNK_RAW_BYTES);
       const mediaKey = `ephemeral/${crypto.randomUUID()}`;
-      const expiresAt = Date.now() + getPendingTtlMs(env);
-      await env.MEDIA_BUCKET.put(mediaKey, bytes, {
-        httpMetadata: { contentType: mimeType },
-        customMetadata: {
-          ownerPhone: authUser.phoneNormalized,
-          originalName: rawFileName,
-          expiresAt: String(expiresAt),
-        },
-      });
+      const now = Date.now();
+      const expiresAt = now + getPendingTtlMs(env);
+
+      const statements: D1PreparedStatement[] = [
+        env.DB.prepare(
+          `INSERT INTO ephemeral_media (
+             media_key, owner_phone, original_name, mime_type, size_bytes, total_chunks, created_at, expires_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          mediaKey,
+          authUser.phoneNormalized,
+          rawFileName,
+          mimeType,
+          bytes.byteLength,
+          totalChunks,
+          now,
+          expiresAt
+        ),
+      ];
+
+      for (let idx = 0; idx < totalChunks; idx++) {
+        const start = idx * MEDIA_CHUNK_RAW_BYTES;
+        const end = Math.min(start + MEDIA_CHUNK_RAW_BYTES, bytes.byteLength);
+        const chunkBase64 = bytesToBase64(bytes.subarray(start, end));
+        statements.push(
+          env.DB.prepare(
+            `INSERT INTO ephemeral_media_chunks (media_key, chunk_index, chunk_data)
+             VALUES (?, ?, ?)`
+          ).bind(mediaKey, idx, chunkBase64)
+        );
+      }
+
+      await env.DB.batch(statements);
 
       return json(
         { mediaKey, sizeBytes: bytes.byteLength, mimeType, fileName: rawFileName, expiresAt },
@@ -780,9 +883,10 @@ export default {
       );
     }
 
-    // Authenticated download for ephemeral media referenced by a pending message
+    // Authenticated streaming download for ephemeral media referenced by a pending message
     const mediaMatch = path.match(/^\/api\/media\/(ephemeral\/[A-Za-z0-9-]+)$/);
     if (mediaMatch && method === "GET") {
+      await ensureMediaTables(env);
       const mediaKey = mediaMatch[1];
       const allowed = await env.DB.prepare(
         `SELECT pm.id FROM pending_messages pm
@@ -796,15 +900,50 @@ export default {
       if (!allowed) {
         return json({ error: "Archivo no disponible o ya entregado." }, 404, request, env);
       }
-      const object = await env.MEDIA_BUCKET.get(mediaKey);
-      if (!object) {
+      const meta = await env.DB.prepare(
+        `SELECT mime_type, size_bytes, total_chunks FROM ephemeral_media
+         WHERE media_key = ? AND expires_at > ? LIMIT 1`
+      )
+        .bind(mediaKey, Date.now())
+        .first<{ mime_type: string; size_bytes: number; total_chunks: number }>();
+
+      if (!meta || meta.total_chunks <= 0) {
         return json({ error: "Archivo eliminado o expirado." }, 404, request, env);
       }
+
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          try {
+            for (let startIdx = 0; startIdx < meta.total_chunks; startIdx += MEDIA_READ_PAGE_SIZE) {
+              const page = await env.DB.prepare(
+                `SELECT chunk_data FROM ephemeral_media_chunks
+                 WHERE media_key = ? AND chunk_index >= ? AND chunk_index < ?
+                 ORDER BY chunk_index ASC`
+              )
+                .bind(mediaKey, startIdx, startIdx + MEDIA_READ_PAGE_SIZE)
+                .all<{ chunk_data: string }>();
+
+              const rows = page.results ?? [];
+              if (rows.length === 0) {
+                throw new Error("Fragmento de archivo no encontrado");
+              }
+              for (const row of rows) {
+                controller.enqueue(base64ToBytes(row.chunk_data));
+              }
+            }
+            controller.close();
+          } catch (err) {
+            controller.error(err);
+          }
+        },
+      });
+
       const headers = new Headers();
-      headers.set("Content-Type", object.httpMetadata?.contentType ?? "application/octet-stream");
+      headers.set("Content-Type", meta.mime_type || "application/octet-stream");
+      headers.set("Content-Length", String(meta.size_bytes));
       headers.set("Cache-Control", "no-store");
       headers.set("X-Content-Type-Options", "nosniff");
-      return new Response(object.body, { status: 200, headers });
+      return new Response(stream, { status: 200, headers });
     }
 
     // Send ephemeral message (stored ONLY until every recipient acknowledges delivery or 3 days elapse)
@@ -843,7 +982,7 @@ export default {
       // If no other recipients exist yet, delete any uploaded temp media immediately
       if (recipientPhones.length === 0) {
         if (mediaKey) {
-          await env.MEDIA_BUCKET.delete(mediaKey);
+          await deleteEphemeralMedia(env, mediaKey);
         }
         return json({ id: messageId, deliveredImmediately: true, pendingRecipients: 0 }, 200, request, env);
       }
@@ -939,7 +1078,7 @@ export default {
       return json({ messages: pending.results ?? [] }, 200, request, env);
     }
 
-    // Delivery acknowledgement: delete message & R2 media IMMEDIATELY when all recipients have received it
+    // Delivery acknowledgement: delete message & D1 media IMMEDIATELY when all recipients have received it
     const ackMatch = path.match(/^\/api\/messages\/([^/]+)\/ack$/);
     if (ackMatch && method === "POST") {
       const messageId = decodeURIComponent(ackMatch[1]);
@@ -966,7 +1105,7 @@ export default {
           .first<{ media_key: string | null }>();
 
         if (msgRow?.media_key) {
-          await env.MEDIA_BUCKET.delete(msgRow.media_key);
+          await deleteEphemeralMedia(env, msgRow.media_key);
         }
         await env.DB.prepare(`DELETE FROM pending_messages WHERE id = ?`).bind(messageId).run();
         purgedFromServer = true;
@@ -1006,7 +1145,7 @@ export default {
     return json({ error: "Ruta no encontrada." }, 404, request, env);
   },
 
-  // Hourly cron: remove any pending message & R2 media older than 3 days
+  // Hourly cron: remove any pending message & D1 media older than 3 days
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(purgeExpiredPending(env));
   },

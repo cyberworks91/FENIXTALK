@@ -98,3 +98,25 @@ CREATE TABLE IF NOT EXISTS pending_deliveries (
 
 CREATE INDEX IF NOT EXISTS idx_pending_deliveries_recipient
   ON pending_deliveries(recipient_phone);
+
+CREATE TABLE IF NOT EXISTS ephemeral_media (
+  media_key TEXT PRIMARY KEY,
+  owner_phone TEXT NOT NULL,
+  original_name TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  total_chunks INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ephemeral_media_expires
+  ON ephemeral_media(expires_at);
+
+CREATE TABLE IF NOT EXISTS ephemeral_media_chunks (
+  media_key TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  chunk_data TEXT NOT NULL,
+  PRIMARY KEY (media_key, chunk_index),
+  FOREIGN KEY (media_key) REFERENCES ephemeral_media(media_key) ON DELETE CASCADE
+);
