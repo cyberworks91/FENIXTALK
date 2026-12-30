@@ -1,10 +1,3 @@
--- FenixTalk Cloudflare D1 Schema
--- All messages and media are strictly ephemeral:
---   1. Deleted immediately once every recipient acknowledges delivery.
---   2. Automatically purged after 3 days by the hourly cron trigger.
--- Accounts are bound to a hashed Android ID (one account registered per device,
--- single active session across devices).
-
 CREATE TABLE IF NOT EXISTS users (
   phone_normalized TEXT PRIMARY KEY,
   phone_raw TEXT NOT NULL,
@@ -23,8 +16,6 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE INDEX IF NOT EXISTS idx_users_device_id
   ON users(device_id_hash);
 
--- Usuario de prueba: admin (contraseña verificada por PBKDF2-HMAC-SHA256).
--- device_id_hash inicia en NULL para vincularse al primer dispositivo que inicie sesión.
 INSERT OR IGNORE INTO users (
   phone_normalized, phone_raw, username, password_hash, device_id_hash,
   display_name, description, avatar_key, token_hash, session_version, created_at, updated_at

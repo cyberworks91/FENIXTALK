@@ -11,7 +11,7 @@ PENDING_TTL_MS = "259200000"
 [[d1_databases]]
 binding = "DB"
 database_name = "fenixtalk-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "8d1934c3-3b8b-4d67-bafe-2394e263bbd2"
 
 # Configure with: wrangler r2 bucket create fenixtalk-media
 [[r2_buckets]]
