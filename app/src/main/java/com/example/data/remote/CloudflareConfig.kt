@@ -99,3 +99,12 @@ data class UploadedMediaResult(
     val fileName: String,
     val expiresAt: Long
 )
+
+data class RemoteUserLookup(
+    val phoneNormalized: String,
+    val phoneRaw: String,
+    val username: String,
+    val displayName: String,
+    val description: String,
+    val avatarKey: String
+)

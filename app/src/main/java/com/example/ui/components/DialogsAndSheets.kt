@@ -27,10 +27,12 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -815,6 +817,107 @@ fun ImageLightboxDialog(
                     contentDescription = "Cerrar imagen",
                     tint = TextPrimary
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun ContactNotFoundInviteDialog(
+    displayName: String,
+    phoneNumber: String,
+    myUsername: String,
+    canSaveAnyway: Boolean,
+    onSendInvite: () -> Unit,
+    onSaveAnyway: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val label = displayName.trim().ifEmpty { phoneNumber }
+    val handleText = myUsername.trim().takeIf { it.isNotEmpty() }?.let { "@$it" } ?: "tu usuario"
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = AnodizedSurface,
+            border = BorderStroke(1.dp, SignalAmber.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("contact_invite_dialog")
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(SignalAmber.copy(alpha = 0.16f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PersonAdd,
+                        contentDescription = null,
+                        tint = SignalAmber,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "Número no encontrado",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = TextPrimary
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "El número $phoneNumber ($label) no se encuentra registrado en FenixTalk o el usuario se registró sin número de teléfono.\n\nEnvíale una invitación para que descargue la app y te contacte con tu usuario ($handleText).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                Spacer(modifier = Modifier.height(18.dp))
+                Button(
+                    onClick = onSendInvite,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SignalAmber,
+                        contentColor = ObsidianBg
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("send_invite_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Enviar invitación", fontWeight = FontWeight.Bold)
+                }
+                if (canSaveAnyway) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onSaveAnyway,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("save_contact_anyway_button")
+                    ) {
+                        Text("Guardar contacto igual", color = TextPrimary)
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("dismiss_invite_dialog_button")
+                ) {
+                    Text("Cerrar", color = TextSecondary)
+                }
             }
         }
     }

@@ -1,0 +1,60 @@
+name: Sync Backend Contract to Web Branch
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "cloudflare-server/api-contract.json"
+      - "cloudflare-server/schema.sql"
+      - "cloudflare-server/src/index.ts"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-contract-web
+  cancel-in-progress: true
+
+jobs:
+  sync-contract:
+    name: Sincronizar contrato a rama web
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Comprobar si existe la rama web y copiar contrato
+        run: |
+          if ! git ls-remote --exit-code --heads origin web > /dev/null 2>&1; then
+            echo "La rama 'web' todavía no existe en este repositorio. Creala primero para activar la sincronización automática."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch origin web:web
+          mkdir -p /tmp/fenixtalk-contract
+          cp cloudflare-server/api-contract.json /tmp/fenixtalk-contract/api-contract.json
+          cp cloudflare-server/schema.sql /tmp/fenixtalk-contract/schema.sql
+
+          git worktree add /tmp/web-branch web
+          mkdir -p /tmp/web-branch/backend-contract
+          cp /tmp/fenixtalk-contract/api-contract.json /tmp/web-branch/backend-contract/api-contract.json
+          cp /tmp/fenixtalk-contract/schema.sql /tmp/web-branch/backend-contract/schema.sql
+
+          cd /tmp/web-branch
+          git add backend-contract/api-contract.json backend-contract/schema.sql
+          if git diff --cached --quiet; then
+            echo "El contrato ya está al día en la rama web."
+            exit 0
+          fi
+
+          git commit -m "chore: sync backend-contract from main [skip ci]"
+          git push origin web

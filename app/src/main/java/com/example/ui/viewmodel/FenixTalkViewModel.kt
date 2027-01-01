@@ -111,6 +111,14 @@ data class OutgoingToqueState(
     val responderName: String = ""
 )
 
+data class PendingInviteContact(
+    val displayName: String,
+    val phoneNumber: String,
+    val alias: String,
+    val openChannelImmediately: Boolean,
+    val canSaveAnyway: Boolean = true
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class FenixTalkViewModel(application: Application) : AndroidViewModel(application) {
     private val database = AppDatabase.getInstance(application)
@@ -197,6 +205,9 @@ class FenixTalkViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _updateState = MutableStateFlow<UpdateCheckState>(UpdateCheckState.Idle)
     val updateState: StateFlow<UpdateCheckState> = _updateState.asStateFlow()
+
+    private val _pendingInviteContact = MutableStateFlow<PendingInviteContact?>(null)
+    val pendingInviteContact: StateFlow<PendingInviteContact?> = _pendingInviteContact.asStateFlow()
 
     private var txTimerJob: Job? = null
     private var playbackProgressJob: Job? = null
@@ -292,9 +303,9 @@ class FenixTalkViewModel(application: Application) : AndroidViewModel(applicatio
             }
             return
         }
-        if (phone.replace(Regex("\\D"), "").length < 6) {
+        if (phone.isNotBlank() && phone.replace(Regex("\\D"), "").length < 6) {
             _authState.update {
-                it.copy(errorMessage = "Ingresa un número de teléfono válido.")
+                it.copy(errorMessage = "Si escribes un teléfono, debe tener al menos 6 dígitos. También puedes dejarlo vacío.")
             }
             return
         }
@@ -882,26 +893,87 @@ class FenixTalkViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun addContact(displayName: String, phoneNumber: String, alias: String, openChannelImmediately: Boolean) {
         val cleanPhone = phoneNumber.trim()
-        if (cleanPhone.length < 6) {
+        if (cleanPhone.replace(Regex("\\D"), "").length < 6) {
             emitToast("Ingresa un número de teléfono válido.")
             return
         }
-        val profile = _userProfile.value
+        val url = CloudflareConfig.activeBaseUrl()
+        val token = prefs.loadAuthToken()
         viewModelScope.launch {
-            if (openChannelImmediately) {
-                _homeTab.value = HomeTab.CHATS
-                val channelId = repository.openOrCreateDirectChannelByPhone(
-                    displayName = displayName,
-                    rawPhone = cleanPhone,
-                    selfName = profile.displayName,
-                    selfPhone = profile.phoneNumber
-                )
-                enterRoom(channelId, startInChat = true)
-                emitToast("Chat privado abierto con $cleanPhone")
-            } else {
-                repository.addContactAndOptionalChannel(displayName, cleanPhone, alias)
-                emitToast("Persona añadida")
+            if (url.isNotBlank() && token.isNotBlank()) {
+                val lookup = cloudClient.lookupUserByPhone(url, token, androidId, cleanPhone)
+                if (lookup.isSuccess) {
+                    val found = lookup.getOrNull()
+                    if (found == null) {
+                        _pendingInviteContact.value = PendingInviteContact(
+                            displayName = displayName.trim(),
+                            phoneNumber = cleanPhone,
+                            alias = alias.trim(),
+                            openChannelImmediately = openChannelImmediately,
+                            canSaveAnyway = true
+                        )
+                        return@launch
+                    } else {
+                        val effectiveName = displayName.trim().ifEmpty { found.displayName.ifEmpty { found.username } }
+                        saveAndOptionallyOpenContact(
+                            displayName = effectiveName,
+                            cleanPhone = found.phoneRaw.ifBlank { cleanPhone },
+                            alias = alias.trim().ifEmpty { found.username },
+                            openChannelImmediately = openChannelImmediately
+                        )
+                        return@launch
+                    }
+                } else if (lookup.exceptionOrNull() is SessionReplacedException) {
+                    forceLogoutForOtherDevice(lookup.exceptionOrNull()?.message)
+                    return@launch
+                }
             }
+            saveAndOptionallyOpenContact(
+                displayName = displayName.trim(),
+                cleanPhone = cleanPhone,
+                alias = alias.trim(),
+                openChannelImmediately = openChannelImmediately
+            )
+        }
+    }
+
+    fun dismissPendingInvite() {
+        _pendingInviteContact.value = null
+    }
+
+    fun confirmSaveInvitedContact() {
+        val pending = _pendingInviteContact.value ?: return
+        _pendingInviteContact.value = null
+        viewModelScope.launch {
+            saveAndOptionallyOpenContact(
+                displayName = pending.displayName,
+                cleanPhone = pending.phoneNumber,
+                alias = pending.alias,
+                openChannelImmediately = pending.openChannelImmediately
+            )
+        }
+    }
+
+    private suspend fun saveAndOptionallyOpenContact(
+        displayName: String,
+        cleanPhone: String,
+        alias: String,
+        openChannelImmediately: Boolean
+    ) {
+        val profile = _userProfile.value
+        if (openChannelImmediately) {
+            _homeTab.value = HomeTab.CHATS
+            val channelId = repository.openOrCreateDirectChannelByPhone(
+                displayName = displayName,
+                rawPhone = cleanPhone,
+                selfName = profile.displayName,
+                selfPhone = profile.phoneNumber
+            )
+            enterRoom(channelId, startInChat = true)
+            emitToast("Chat privado abierto con $cleanPhone")
+        } else {
+            repository.addContactAndOptionalChannel(displayName, cleanPhone, alias)
+            emitToast("Persona añadida")
         }
     }
 

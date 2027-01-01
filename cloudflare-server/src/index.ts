@@ -399,6 +399,7 @@ export default {
         {
           ok: true,
           service: "fenixtalk-server",
+          schemaVersion: 2,
           mediaStorage: "d1",
           maxVideoBytes: getMaxVideoBytes(env),
           maxFileBytes: getMaxFileBytes(env),
@@ -418,7 +419,6 @@ export default {
       const confirmPassword = String(body?.confirmPassword ?? "");
       const androidId = String(body?.androidId ?? "").trim();
       const phoneRaw = String(body?.phoneNumber ?? "").trim();
-      const phoneNormalized = normalizePhone(phoneRaw);
       const displayName = String(body?.displayName ?? "").trim().slice(0, 60) || username;
       const description = String(body?.description ?? "").trim().slice(0, 200);
       const avatarKey = String(body?.avatarKey ?? "person").trim().slice(0, 24);
@@ -437,9 +437,11 @@ export default {
       if (password !== confirmPassword) {
         return json({ error: "Las contraseñas no coinciden." }, 400, request, env);
       }
-      if (phoneNormalized.replace(/\D/g, "").length < 6) {
-        return json({ error: "Número de teléfono inválido." }, 400, request, env);
+      const phoneDigits = phoneRaw.replace(/\D/g, "");
+      if (phoneRaw.length > 0 && phoneDigits.length < 6) {
+        return json({ error: "Número de teléfono inválido. Déjalo vacío o ingresa al menos 6 dígitos." }, 400, request, env);
       }
+      const phoneNormalized = phoneRaw.length > 0 ? normalizePhone(phoneRaw) : `user:${username}`;
       if (androidId.length < 4 || androidId.length > 128) {
         return json({ error: "No se pudo verificar el identificador del dispositivo." }, 400, request, env);
       }
@@ -681,15 +683,20 @@ export default {
 
     const userLookupMatch = path.match(/^\/api\/users\/([^/]+)$/);
     if (userLookupMatch && method === "GET") {
-      const phoneNormalized = normalizePhone(decodeURIComponent(userLookupMatch[1]));
+      const rawParam = decodeURIComponent(userLookupMatch[1]).trim();
+      const lookupPhone = normalizePhone(rawParam);
+      if (lookupPhone.startsWith("user:") || lookupPhone.replace(/\D/g, "").length < 6) {
+        return json({ error: "Usuario no encontrado." }, 404, request, env);
+      }
       const row = await env.DB.prepare(
-        `SELECT phone_normalized, phone_raw, display_name, description, avatar_key
+        `SELECT phone_normalized, phone_raw, username, display_name, description, avatar_key
          FROM users WHERE phone_normalized = ? LIMIT 1`
       )
-        .bind(phoneNormalized)
+        .bind(lookupPhone)
         .first<{
           phone_normalized: string;
           phone_raw: string;
+          username: string;
           display_name: string;
           description: string;
           avatar_key: string;
@@ -700,6 +707,7 @@ export default {
           user: {
             phoneNormalized: row.phone_normalized,
             phoneRaw: row.phone_raw,
+            username: row.username,
             displayName: row.display_name,
             description: row.description,
             avatarKey: row.avatar_key,

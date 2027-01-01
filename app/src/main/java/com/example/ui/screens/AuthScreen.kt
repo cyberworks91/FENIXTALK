@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -30,19 +32,24 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SimCard
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -57,9 +64,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import com.example.R
+import com.example.util.DetectedSimLine
+import com.example.util.SimPhoneReader
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -100,8 +110,42 @@ fun AuthScreen(
     var phone by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
+    val context = LocalContext.current
     var showPassword by remember { mutableStateOf(false) }
     var showConfirmPassword by remember { mutableStateOf(false) }
+    var detectedSims by remember { mutableStateOf<List<DetectedSimLine>>(emptyList()) }
+    var showSimDropdown by remember { mutableStateOf(false) }
+    var simFeedback by remember { mutableStateOf<String?>(null) }
+
+    fun loadSimNumbers() {
+        val lines = SimPhoneReader.readActiveSimNumbers(context)
+        detectedSims = lines
+        when {
+            lines.isEmpty() -> {
+                showSimDropdown = false
+                simFeedback = "Tu SIM no comparte el número automáticamente. Puedes escribirlo o dejarlo vacío."
+            }
+            lines.size == 1 -> {
+                phone = lines.first().phoneNumber
+                showSimDropdown = false
+                simFeedback = "Número detectado de ${lines.first().displayLabel}."
+            }
+            else -> {
+                showSimDropdown = true
+                simFeedback = "Se detectaron ${lines.size} líneas. Elige cuál usar."
+            }
+        }
+    }
+
+    val simPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        if (grants.values.any { it }) {
+            loadSimNumbers()
+        } else {
+            simFeedback = "Permiso denegado. Puedes escribir tu número o registrarte sin él."
+        }
+    }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = SignalAmber,
@@ -289,34 +333,126 @@ fun AuthScreen(
                                 .testTag("auth_username_input")
                         )
 
-                        // Phone (Registration only)
+                        // Phone (Registration only — optional, with SIM / Dual-SIM auto-sync)
                         AnimatedVisibility(
                             visible = selectedTab == AuthTab.REGISTER,
                             enter = fadeIn() + expandVertically(),
                             exit = fadeOut() + shrinkVertically()
                         ) {
-                            OutlinedTextField(
-                                value = phone,
-                                onValueChange = {
-                                    phone = it
-                                    if (authState.errorMessage != null) onClearError()
-                                },
-                                label = { Text("Número de teléfono") },
-                                placeholder = { Text("+52 55 0000 0000") },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Phone, contentDescription = null)
-                                },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Phone,
-                                    imeAction = ImeAction.Next
-                                ),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = fieldColors,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("auth_phone_input")
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = phone,
+                                    onValueChange = {
+                                        phone = it
+                                        if (authState.errorMessage != null) onClearError()
+                                    },
+                                    label = { Text("Número de teléfono (opcional)") },
+                                    placeholder = { Text("+52 55 0000 0000") },
+                                    supportingText = {
+                                        Text(
+                                            text = simFeedback ?: "Si no lo pones, igual podrás registrarte y actualizarte.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (detectedSims.isNotEmpty()) RadioEmerald else TextTertiary
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Phone, contentDescription = null)
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Phone,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = fieldColors,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("auth_phone_input")
+                                )
+
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (SimPhoneReader.hasPermission(context)) {
+                                                loadSimNumbers()
+                                            } else {
+                                                simPermissionLauncher.launch(SimPhoneReader.requiredPermissions())
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, SignalAmber.copy(alpha = 0.6f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("auth_sync_sim_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SimCard,
+                                            contentDescription = null,
+                                            tint = SignalAmber,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = if (detectedSims.size >= 2) {
+                                                "Elegir línea (${detectedSims.size} SIM)"
+                                            } else {
+                                                "Sincronizar teléfono de mi SIM"
+                                            },
+                                            color = SignalAmber,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        if (detectedSims.size >= 2) {
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Icon(
+                                                imageVector = Icons.Rounded.ArrowDropDown,
+                                                contentDescription = null,
+                                                tint = SignalAmber,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+
+                                    DropdownMenu(
+                                        expanded = showSimDropdown && detectedSims.size >= 2,
+                                        onDismissRequest = { showSimDropdown = false },
+                                        modifier = Modifier.testTag("auth_sim_dropdown")
+                                    ) {
+                                        detectedSims.forEach { sim ->
+                                            DropdownMenuItem(
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.SimCard,
+                                                        contentDescription = null,
+                                                        tint = SignalAmber
+                                                    )
+                                                },
+                                                text = {
+                                                    Column {
+                                                        Text(
+                                                            text = sim.displayLabel,
+                                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                            color = TextPrimary
+                                                        )
+                                                        Text(
+                                                            text = sim.phoneNumber,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = TextSecondary
+                                                        )
+                                                    }
+                                                },
+                                                onClick = {
+                                                    phone = sim.phoneNumber
+                                                    showSimDropdown = false
+                                                    simFeedback = "Seleccionada ${sim.displayLabel}."
+                                                    if (authState.errorMessage != null) onClearError()
+                                                },
+                                                modifier = Modifier.testTag("auth_sim_option_${sim.slotNumber}")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         // Password

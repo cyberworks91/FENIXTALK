@@ -50,6 +50,7 @@ import com.example.data.local.MessageEntity
 import com.example.ui.components.AddContactDialog
 import com.example.ui.components.AddPersonOrChannelSheet
 import com.example.ui.components.AttachmentPickerSheet
+import com.example.ui.components.ContactNotFoundInviteDialog
 import com.example.ui.components.CreateChannelDialog
 import com.example.ui.components.DeleteAccountSecurityDialog
 import com.example.ui.components.ImageLightboxDialog
@@ -115,6 +116,7 @@ fun FenixTalkApp(viewModel: FenixTalkViewModel) {
     val outgoingToque by viewModel.outgoingToque.collectAsStateWithLifecycle()
     val pendingEvents by viewModel.pendingEvents.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val pendingInviteContact by viewModel.pendingInviteContact.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -302,6 +304,30 @@ fun FenixTalkApp(viewModel: FenixTalkViewModel) {
             context.startActivity(intent)
         } catch (_: ActivityNotFoundException) {
             viewModel.emitToast("No hay un navegador disponible para abrir la descarga.")
+        }
+    }
+
+    fun shareFenixTalkInvite(contactName: String) {
+        val myUsername = authState.username.trim().ifEmpty { profile.displayName.trim() }
+        val greeting = if (contactName.isNotBlank()) "¡Hola $contactName!" else "¡Hola!"
+        val userHandle = if (myUsername.isNotBlank()) "@$myUsername" else ""
+        val inviteText = buildString {
+            append("$greeting Te invito a usar FenixTalk (walkie-talkie y chat privado).\n\n")
+            append("Descarga la app aquí:\n")
+            append("https://github.com/cyberworks91/FENIXTALK/releases/latest/download/FenixTalk.apk\n")
+            if (userHandle.isNotBlank()) {
+                append("\nCuando te registres, contáctame con mi usuario: $userHandle")
+            }
+        }
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Invitación a FenixTalk")
+            putExtra(Intent.EXTRA_TEXT, inviteText)
+        }
+        try {
+            context.startActivity(Intent.createChooser(shareIntent, "Enviar invitación"))
+        } catch (_: ActivityNotFoundException) {
+            viewModel.emitToast("No se encontró una app para compartir la invitación.")
         }
     }
 
@@ -608,6 +634,21 @@ fun FenixTalkApp(viewModel: FenixTalkViewModel) {
         ImageLightboxDialog(
             imagePath = path,
             onDismiss = { lightboxImagePath = null }
+        )
+    }
+
+    pendingInviteContact?.let { invite ->
+        ContactNotFoundInviteDialog(
+            displayName = invite.displayName,
+            phoneNumber = invite.phoneNumber,
+            myUsername = authState.username.ifBlank { profile.displayName },
+            canSaveAnyway = invite.canSaveAnyway,
+            onSendInvite = {
+                shareFenixTalkInvite(invite.displayName)
+                viewModel.dismissPendingInvite()
+            },
+            onSaveAnyway = viewModel::confirmSaveInvitedContact,
+            onDismiss = viewModel::dismissPendingInvite
         )
     }
 }

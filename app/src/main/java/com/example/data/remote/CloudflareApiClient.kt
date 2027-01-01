@@ -449,6 +449,46 @@ class CloudflareApiClient {
         )
     }
 
+    suspend fun lookupUserByPhone(
+        rawBaseUrl: String,
+        token: String,
+        androidId: String,
+        rawPhone: String
+    ): Result<RemoteUserLookup?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val baseUrl = CloudflareConfig.normalizeBaseUrl(rawBaseUrl)
+            val cleanedPhone = rawPhone.trim().replace(Regex("[^+0-9]"), "")
+            require(cleanedPhone.replace(Regex("\\D"), "").length >= 6) {
+                "Número de teléfono inválido."
+            }
+            val encodedPhone = URLEncoder.encode(cleanedPhone, "UTF-8")
+            val request = Request.Builder()
+                .url("$baseUrl/api/users/$encodedPhone")
+                .header("Authorization", "Bearer $token")
+                .header("X-Device-Id", androidId)
+                .get()
+                .build()
+            client.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                throwIfSessionReplaced(response.code, raw)
+                if (response.code == 404) return@runCatching null
+                if (!response.isSuccessful) {
+                    val msg = runCatching { JSONObject(raw).optString("error") }.getOrNull()
+                    error(msg?.takeIf { it.isNotBlank() } ?: "Error al buscar usuario (${response.code})")
+                }
+                val userObj = JSONObject(raw).optJSONObject("user") ?: return@runCatching null
+                RemoteUserLookup(
+                    phoneNormalized = userObj.optString("phoneNormalized"),
+                    phoneRaw = userObj.optString("phoneRaw"),
+                    username = userObj.optString("username"),
+                    displayName = userObj.optString("displayName"),
+                    description = userObj.optString("description"),
+                    avatarKey = userObj.optString("avatarKey", "person")
+                )
+            }
+        }
+    }
+
     private fun parseAuthResponse(response: Response): AuthRemoteResult {
         val raw = response.body?.string().orEmpty()
         if (!response.isSuccessful) {
