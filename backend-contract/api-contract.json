@@ -1,0 +1,69 @@
+{
+  "service": "fenixtalk-server",
+  "schemaVersion": 2,
+  "baseUrl": "https://fenixtalk-server.tu-sitio.workers.dev",
+  "mediaStorage": "d1",
+  "limits": {
+    "maxVideoBytes": 5242880,
+    "maxFileBytes": 15728640,
+    "pendingTtlDays": 3,
+    "toqueDurationMs": 10000
+  },
+  "auth": {
+    "headers": {
+      "authorization": "Bearer <token>",
+      "deviceId": "X-Device-Id: <androidId_or_persistent_web_uuid_4_to_128_chars>"
+    },
+    "webDeviceIdRule": "Generate a persistent UUID once and store it in localStorage; send it as androidId in register/login and X-Device-Id on authenticated requests (and ?deviceId= on WebSocket).",
+    "singleSessionRule": "Logging in on a new device replaces device_id_hash, revokes the previous token with reason NEW_DEVICE, and broadcasts session_replaced over WebSocket.",
+    "testAccount": {
+      "username": "admin",
+      "passwordHint": "123456"
+    }
+  },
+  "cors": {
+    "envVar": "ALLOWED_ORIGIN",
+    "note": "Set ALLOWED_ORIGIN in Cloudflare Worker variables to the exact Web/PWA origin (e.g. https://fenixtalk-web.pages.dev)."
+  },
+  "restEndpoints": [
+    { "method": "GET", "path": "/health", "auth": false, "description": "Health check returning ok, service, schemaVersion, mediaStorage, maxVideoBytes, maxFileBytes, pendingTtlDays." },
+    { "method": "POST", "path": "/api/auth/register", "auth": false, "body": ["username", "password", "confirmPassword", "phoneNumber? (optional; blank creates internal user:<username> key)", "androidId", "displayName?", "description?", "avatarKey?"] },
+    { "method": "POST", "path": "/api/auth/login", "auth": false, "body": ["username", "password", "androidId"] },
+    { "method": "GET", "path": "/api/auth/session", "auth": true, "description": "Validates active session and returns current user." },
+    { "method": "POST", "path": "/api/auth/logout", "auth": true, "description": "Revokes active token." },
+    { "method": "GET", "path": "/api/users/me", "auth": true },
+    { "method": "PUT", "path": "/api/users/me", "auth": true, "body": ["displayName?", "description?", "avatarKey?"] },
+    { "method": "GET", "path": "/api/users/:phone", "auth": true, "description": "Looks up a registered user by phone number; returns 404 if not found or registered without phone." },
+    { "method": "POST", "path": "/api/channels", "auth": true, "body": ["id?", "code?", "name", "description?", "iconKey?", "isPrivate?", "isDirect?", "memberPhones?"] },
+    { "method": "GET", "path": "/api/channels/mine", "auth": true },
+    { "method": "POST", "path": "/api/channels/:channelId/members", "auth": true, "body": ["phoneNumber", "isAdmin?"] },
+    { "method": "DELETE", "path": "/api/channels/:channelId/members/:phone", "auth": true },
+    { "method": "POST", "path": "/api/media/upload", "auth": true, "headers": ["X-Media-Mime", "X-Media-Name"], "description": "Raw binary body stored in D1 chunks (ephemeral_media + ephemeral_media_chunks)." },
+    { "method": "GET", "path": "/api/media/ephemeral/:id", "auth": true, "description": "Streams ephemeral media bytes for authorized channel members." },
+    { "method": "POST", "path": "/api/messages", "auth": true, "body": ["channelId", "type (TEXT|AUDIO|IMAGE|VIDEO|FILE|TOQUE)", "textContent?", "mediaKey?", "mediaName?", "mediaMime?", "mediaSize?", "audioDurationMs?"] },
+    { "method": "GET", "path": "/api/messages/pending", "auth": true, "description": "Returns undelivered messages for current user." },
+    { "method": "POST", "path": "/api/messages/:id/ack", "auth": true, "description": "Acknowledges delivery; purges message and D1 media chunks once all recipients acknowledge." },
+    { "method": "POST", "path": "/api/toque/signal", "auth": true, "body": ["channelId", "id?", "event (toque_accepted|toque_cancel)"], "note": "Declining ('No me interesa') and 10s expiry MUST remain completely silent and never call this endpoint." }
+  ],
+  "websocket": {
+    "path": "/ws/channel/:channelId?token=<token>&deviceId=<deviceId>",
+    "events": {
+      "new_message": "Broadcast when POST /api/messages inserts a message.",
+      "toque": "Broadcast with durationMs: 10000 when POST /api/messages has type === 'TOQUE'.",
+      "toque_accepted": "Broadcast when recipient accepts a toque via POST /api/toque/signal.",
+      "toque_cancel": "Broadcast when sender cancels a toque early via POST /api/toque/signal.",
+      "session_replaced": "Broadcast when the user logs in on another device."
+    },
+    "binaryFrames": "Live push-to-talk audio frames are relayed purely in memory to all other peers in the room."
+  },
+  "d1Tables": [
+    "users",
+    "revoked_tokens",
+    "channels",
+    "channel_members",
+    "pending_messages",
+    "pending_deliveries",
+    "ephemeral_media",
+    "ephemeral_media_chunks"
+  ]
+}
