@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
@@ -11,21 +12,31 @@ import com.example.data.local.AppThemeMode
 import com.example.data.local.ChannelEntity
 import com.example.data.local.ChannelMemberEntity
 import com.example.data.local.ContactEntity
+import com.example.data.local.CustomStickerRecord
+import com.example.data.local.CustomToneRecord
 import com.example.data.local.DeviceIdentity
 import com.example.data.local.MessageEntity
+import com.example.data.local.MessageType
 import com.example.data.local.MicSettings
 import com.example.data.local.NotificationToneOption
 import com.example.data.local.PendingEvent
 import com.example.data.local.PendingEventType
 import com.example.data.local.PreferencesManager
 import com.example.data.local.UserProfile
+import com.example.data.remote.AdminAccountSummary
+import com.example.data.remote.AdminChannelRecord
+import com.example.data.remote.AdminOverview
+import com.example.data.remote.AdminUserRecord
 import com.example.data.remote.AppUpdateChecker
 import com.example.data.remote.CloudflareApiClient
 import com.example.data.remote.CloudflareConfig
+import com.example.data.remote.RemoteStickerPack
 import com.example.data.remote.ServerConnectionStatus
+import com.example.data.remote.ServerToneItem
 import com.example.data.remote.SessionReplacedException
 import com.example.data.remote.UpdateCheckState
 import com.example.data.repository.RadioRepository
+import com.example.ui.components.StickerCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -119,6 +130,22 @@ data class PendingInviteContact(
     val canSaveAnyway: Boolean = true
 )
 
+data class AdminPortalState(
+    val isVisible: Boolean = false,
+    val isAuthenticated: Boolean = false,
+    val isTempLocalMode: Boolean = false,
+    val isLoading: Boolean = false,
+    val hasServerAdmins: Boolean = false,
+    val adminUsername: String = "",
+    val adminsList: List<AdminAccountSummary> = emptyList(),
+    val overview: AdminOverview? = null,
+    val usersList: List<AdminUserRecord> = emptyList(),
+    val channelsList: List<AdminChannelRecord> = emptyList(),
+    val serverTones: List<ServerToneItem> = emptyList(),
+    val errorMessage: String? = null,
+    val successMessage: String? = null
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class FenixTalkViewModel(application: Application) : AndroidViewModel(application) {
     private val database = AppDatabase.getInstance(application)
@@ -209,6 +236,25 @@ class FenixTalkViewModel(application: Application) : AndroidViewModel(applicatio
     private val _pendingInviteContact = MutableStateFlow<PendingInviteContact?>(null)
     val pendingInviteContact: StateFlow<PendingInviteContact?> = _pendingInviteContact.asStateFlow()
 
+    private val _adminPortalState = MutableStateFlow(AdminPortalState())
+    val adminPortalState: StateFlow<AdminPortalState> = _adminPortalState.asStateFlow()
+    private var adminSessionToken: String? = null
+
+    private val _customTones = MutableStateFlow(prefs.loadCustomTones())
+    val customTones: StateFlow<List<CustomToneRecord>> = _customTones.asStateFlow()
+
+    private val _serverTones = MutableStateFlow<List<ServerToneItem>>(emptyList())
+    val serverTones: StateFlow<List<ServerToneItem>> = _serverTones.asStateFlow()
+
+    private val _customStickers = MutableStateFlow(prefs.loadCustomStickers())
+    val customStickers: StateFlow<List<CustomStickerRecord>> = _customStickers.asStateFlow()
+
+    private val _stickerPacks = MutableStateFlow<List<RemoteStickerPack>>(StickerCatalog.fallbackPacks)
+    val stickerPacks: StateFlow<List<RemoteStickerPack>> = _stickerPacks.asStateFlow()
+
+    private val _installedStickerPackIds = MutableStateFlow(prefs.loadInstalledStickerPackIds())
+    val installedStickerPackIds: StateFlow<Set<String>> = _installedStickerPackIds.asStateFlow()
+
     private var txTimerJob: Job? = null
     private var playbackProgressJob: Job? = null
     private var micTestJob: Job? = null
@@ -269,9 +315,15 @@ class FenixTalkViewModel(application: Application) : AndroidViewModel(applicatio
             val activeUrl = CloudflareConfig.activeBaseUrl()
             if (activeUrl.isNotBlank() && prefs.isLoggedIn() && prefs.loadAuthToken().isNotBlank()) {
                 verifyActiveCloudSession()
+                refreshServerTones(silent = true)
+                refreshStickerPacks(silent = true)
             } else if (activeUrl.isNotBlank()) {
                 val ok = cloudClient.healthCheck(activeUrl).getOrDefault(false)
                 _serverStatus.value = if (ok) ServerConnectionStatus.CONNECTED else ServerConnectionStatus.ERROR
+                if (ok) {
+                    refreshServerTones(silent = true)
+                    refreshStickerPacks(silent = true)
+                }
             }
         }
     }
@@ -297,7 +349,7 @@ class FenixTalkViewModel(application: Application) : AndroidViewModel(applicatio
             }
             return
         }
-        if (username == DeviceIdentity.TEST_ADMIN_USERNAME) {
+        if (username == DeviceIdentity.TEST_USER_USERNAME) {
             _authState.update {
                 it.copy(errorMessage = "Ese nombre de usuario ya está reservado. Inicia sesión o elige otro.")
             }
@@ -495,16 +547,16 @@ class FenixTalkViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
             } else {
-                val isTestAdmin = withContext(Dispatchers.Default) {
-                    DeviceIdentity.verifyTestAdminCredentials(username, password)
+                val isTestUser = withContext(Dispatchers.Default) {
+                    DeviceIdentity.verifyTestUserCredentials(username, password)
                 }
-                if (isTestAdmin) {
-                    prefs.saveUsername(DeviceIdentity.TEST_ADMIN_USERNAME)
+                if (isTestUser) {
+                    prefs.saveUsername(DeviceIdentity.TEST_USER_USERNAME)
                     prefs.saveBoundDeviceHash(DeviceIdentity.hashDeviceId(androidId))
                     prefs.saveIdentity(
-                        displayName = "Admin",
+                        displayName = "Prueba",
                         phoneNumber = _userProfile.value.phoneNumber.ifBlank { "+0000000000" },
-                        avatarKey = "shield",
+                        avatarKey = "person",
                         notificationToneKey = _userProfile.value.notificationToneKey,
                         description = "Cuenta de prueba FenixTalk"
                     )
@@ -520,13 +572,13 @@ class FenixTalkViewModel(application: Application) : AndroidViewModel(applicatio
                     _authState.update {
                         it.copy(
                             isAuthenticated = true,
-                            username = DeviceIdentity.TEST_ADMIN_USERNAME,
+                            username = DeviceIdentity.TEST_USER_USERNAME,
                             isLoading = false,
                             errorMessage = null,
                             noticeMessage = null
                         )
                     }
-                    emitToast("Sesión iniciada como admin (prueba)")
+                    emitToast("Sesión iniciada como prueba")
                     return@launch
                 }
 
@@ -1733,6 +1785,8 @@ class FenixTalkViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun previewNotificationTone(toneKey: String) {
+        prefs.saveNotificationTone(toneKey)
+        _userProfile.value = prefs.loadProfile()
         val tone = NotificationToneOption.fromKey(toneKey)
         audioEngine.playTxStartBeep(tone)
     }
@@ -1873,6 +1927,7 @@ class FenixTalkViewModel(application: Application) : AndroidViewModel(applicatio
                         val preview = when (msg.type.uppercase()) {
                             "VOICE" -> "Audio pendiente"
                             "IMAGE" -> "Foto recibida"
+                            "STICKER" -> "Sticker recibido"
                             "FILE" -> "Archivo: ${msg.mediaName ?: "adjunto"}"
                             else -> msg.textContent.ifBlank { "Mensaje pendiente" }
                         }
@@ -2054,11 +2109,842 @@ class FenixTalkViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun openAdminPortal() {
+        adminSessionToken = null
+        _adminPortalState.value = AdminPortalState(isVisible = true)
+        val url = CloudflareConfig.activeBaseUrl()
+        if (url.isNotBlank()) {
+            viewModelScope.launch {
+                cloudClient.fetchAdminBootstrapStatus(url).onSuccess { hasAdmins ->
+                    _adminPortalState.update { it.copy(hasServerAdmins = hasAdmins) }
+                }
+            }
+        }
+    }
+
+    fun closeAdminPortal() {
+        adminSessionToken = null
+        _adminPortalState.value = AdminPortalState()
+    }
+
+    fun clearAdminMessages() {
+        _adminPortalState.update { it.copy(errorMessage = null, successMessage = null) }
+    }
+
+    fun loginAdmin(rawUsername: String, password: String) {
+        val username = rawUsername.trim().lowercase()
+        if (username.isBlank() || password.isBlank()) {
+            _adminPortalState.update {
+                it.copy(errorMessage = "Ingresa usuario y contraseña de administrador.")
+            }
+            return
+        }
+        val url = CloudflareConfig.activeBaseUrl()
+        _adminPortalState.update {
+            it.copy(isLoading = true, errorMessage = null, successMessage = null)
+        }
+        viewModelScope.launch {
+            val statusResult = if (url.isNotBlank()) {
+                cloudClient.fetchAdminBootstrapStatus(url)
+            } else {
+                Result.failure(IllegalStateException("Servidor no configurado."))
+            }
+
+            if (statusResult.isSuccess && statusResult.getOrDefault(false)) {
+                // Server already has real admins: strictly reject local fallback.
+                cloudClient.adminLogin(url, username, password).onSuccess { auth ->
+                    adminSessionToken = auth.token
+                    _adminPortalState.update {
+                        it.copy(
+                            isAuthenticated = true,
+                            isTempLocalMode = false,
+                            isLoading = false,
+                            hasServerAdmins = true,
+                            adminUsername = auth.admin.username.ifBlank { username },
+                            errorMessage = null,
+                            successMessage = null
+                        )
+                    }
+                    refreshServerAdmins()
+                    refreshAdminOverview()
+                }.onFailure { err ->
+                    _adminPortalState.update {
+                        it.copy(
+                            isLoading = false,
+                            hasServerAdmins = true,
+                            errorMessage = err.message ?: "Credenciales de administrador incorrectas."
+                        )
+                    }
+                }
+                return@launch
+            }
+
+            // Bootstrap only: no server admins exist yet (or server status unavailable).
+            // This temporary local check can be removed cleanly once server admins are registered.
+            val isTempLocalAdmin = withContext(Dispatchers.Default) {
+                DeviceIdentity.verifyTempLocalAdminCredentials(username, password)
+            }
+            if (isTempLocalAdmin) {
+                adminSessionToken = null
+                _adminPortalState.update {
+                    it.copy(
+                        isAuthenticated = true,
+                        isTempLocalMode = true,
+                        isLoading = false,
+                        hasServerAdmins = false,
+                        adminUsername = DeviceIdentity.TEMP_LOCAL_ADMIN_USERNAME,
+                        adminsList = emptyList(),
+                        errorMessage = null,
+                        successMessage = null
+                    )
+                }
+            } else {
+                _adminPortalState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "Credenciales de administrador incorrectas."
+                    )
+                }
+            }
+        }
+    }
+
+    fun registerServerAdmin(
+        rawUsername: String,
+        password: String,
+        confirmPassword: String,
+        displayName: String,
+        phoneNumber: String
+    ) {
+        val username = rawUsername.trim().lowercase()
+        val phone = phoneNumber.trim()
+        val usernameRegex = Regex("^[a-z0-9._-]{3,32}$")
+        if (!usernameRegex.matches(username)) {
+            _adminPortalState.update {
+                it.copy(errorMessage = "El usuario debe tener entre 3 y 32 caracteres (letras, números, . _ -).")
+            }
+            return
+        }
+        if (password.length < 6 || password.length > 128) {
+            _adminPortalState.update {
+                it.copy(errorMessage = "La contraseña debe tener entre 6 y 128 caracteres.")
+            }
+            return
+        }
+        if (password != confirmPassword) {
+            _adminPortalState.update {
+                it.copy(errorMessage = "Las contraseñas no coinciden.")
+            }
+            return
+        }
+        if (phone.isNotBlank() && phone.replace(Regex("\\D"), "").length < 6) {
+            _adminPortalState.update {
+                it.copy(errorMessage = "Si ingresas un teléfono, debe tener al menos 6 dígitos.")
+            }
+            return
+        }
+
+        val url = CloudflareConfig.activeBaseUrl()
+        if (url.isBlank()) {
+            _adminPortalState.update {
+                it.copy(errorMessage = "No hay URL de servidor configurada.")
+            }
+            return
+        }
+
+        _adminPortalState.update {
+            it.copy(isLoading = true, errorMessage = null, successMessage = null)
+        }
+        viewModelScope.launch {
+            cloudClient.registerServerAdmin(
+                rawBaseUrl = url,
+                adminToken = adminSessionToken,
+                username = username,
+                password = password,
+                confirmPassword = confirmPassword,
+                displayName = displayName.trim(),
+                phoneNumber = phone
+            ).onSuccess { result ->
+                if (result.bootstrappedFirstAdmin && !result.token.isNullOrBlank()) {
+                    adminSessionToken = result.token
+                    _adminPortalState.update {
+                        it.copy(
+                            isLoading = false,
+                            isTempLocalMode = false,
+                            hasServerAdmins = true,
+                            adminUsername = result.admin.username.ifBlank { username },
+                            successMessage = "Administrador @${result.admin.username} registrado. Acceso local deshabilitado."
+                        )
+                    }
+                } else {
+                    _adminPortalState.update {
+                        it.copy(
+                            isLoading = false,
+                            hasServerAdmins = true,
+                            successMessage = "Administrador @${result.admin.username} registrado en el servidor."
+                        )
+                    }
+                }
+                refreshServerAdmins()
+            }.onFailure { err ->
+                _adminPortalState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = err.message ?: "No se pudo registrar el administrador."
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshServerAdmins() {
+        val url = CloudflareConfig.activeBaseUrl()
+        val token = adminSessionToken ?: return
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            cloudClient.listServerAdmins(url, token).onSuccess { list ->
+                _adminPortalState.update { it.copy(adminsList = list) }
+            }.onFailure { err ->
+                _adminPortalState.update {
+                    it.copy(errorMessage = err.message ?: "No se pudo actualizar la lista de administradores.")
+                }
+            }
+        }
+    }
+
+    fun refreshAdminOverview() {
+        val url = CloudflareConfig.activeBaseUrl()
+        val token = adminSessionToken ?: return
+        if (url.isBlank()) return
+        _adminPortalState.update { it.copy(isLoading = true, errorMessage = null) }
+        viewModelScope.launch {
+            cloudClient.fetchAdminOverview(url, token).onSuccess { overview ->
+                _adminPortalState.update { it.copy(overview = overview, isLoading = false) }
+            }.onFailure { err ->
+                _adminPortalState.update {
+                    it.copy(isLoading = false, errorMessage = err.message ?: "No se pudo obtener el estado del servidor.")
+                }
+            }
+            cloudClient.fetchServerTones(url).onSuccess { tones ->
+                _adminPortalState.update { it.copy(serverTones = tones) }
+                _serverTones.value = tones
+            }
+        }
+    }
+
+    fun refreshAdminUsers() {
+        val url = CloudflareConfig.activeBaseUrl()
+        val token = adminSessionToken ?: return
+        if (url.isBlank()) return
+        _adminPortalState.update { it.copy(isLoading = true, errorMessage = null) }
+        viewModelScope.launch {
+            cloudClient.fetchAdminUsers(url, token).onSuccess { list ->
+                _adminPortalState.update { it.copy(usersList = list, isLoading = false) }
+            }.onFailure { err ->
+                _adminPortalState.update {
+                    it.copy(isLoading = false, errorMessage = err.message ?: "No se pudieron cargar los usuarios.")
+                }
+            }
+        }
+    }
+
+    fun createAdminUser(
+        username: String,
+        password: String,
+        displayName: String,
+        phone: String,
+        description: String,
+        isAdmin: Boolean
+    ) {
+        val url = CloudflareConfig.activeBaseUrl()
+        val token = adminSessionToken ?: return
+        _adminPortalState.update { it.copy(isLoading = true, errorMessage = null, successMessage = null) }
+        viewModelScope.launch {
+            cloudClient.createAdminUser(
+                rawBaseUrl = url,
+                adminToken = token,
+                username = username,
+                password = password,
+                displayName = displayName,
+                phoneNumber = phone,
+                description = description,
+                isAppAdmin = isAdmin
+            ).onSuccess {
+                _adminPortalState.update {
+                    it.copy(isLoading = false, successMessage = "Usuario @${username.trim().lowercase()} creado.")
+                }
+                refreshAdminUsers()
+            }.onFailure { err ->
+                _adminPortalState.update {
+                    it.copy(isLoading = false, errorMessage = err.message ?: "No se pudo crear el usuario.")
+                }
+            }
+        }
+    }
+
+    fun editAdminUser(
+        username: String,
+        displayName: String,
+        phone: String,
+        description: String,
+        newPassword: String,
+        isAdmin: Boolean
+    ) {
+        val url = CloudflareConfig.activeBaseUrl()
+        val token = adminSessionToken ?: return
+        _adminPortalState.update { it.copy(isLoading = true, errorMessage = null, successMessage = null) }
+        viewModelScope.launch {
+            cloudClient.updateAdminUser(
+                rawBaseUrl = url,
+                adminToken = token,
+                targetUsername = username,
+                displayName = displayName,
+                phoneNumber = phone,
+                description = description,
+                newPassword = newPassword.takeIf { it.isNotBlank() },
+                isAppAdmin = isAdmin
+            ).onSuccess {
+                _adminPortalState.update {
+                    it.copy(isLoading = false, successMessage = "Usuario @$username actualizado.")
+                }
+                refreshAdminUsers()
+            }.onFailure { err ->
+                _adminPortalState.update {
+                    it.copy(isLoading = false, errorMessage = err.message ?: "No se pudo actualizar el usuario.")
+                }
+            }
+        }
+    }
+
+    fun toggleBlockAdminUser(user: AdminUserRecord) {
+        val url = CloudflareConfig.activeBaseUrl()
+        val token = adminSessionToken ?: return
+        val nextBlocked = !user.isBlocked
+        _adminPortalState.update { it.copy(isLoading = true, errorMessage = null, successMessage = null) }
+        viewModelScope.launch {
+            cloudClient.updateAdminUser(
+                rawBaseUrl = url,
+                adminToken = token,
+                targetUsername = user.username,
+                isBlocked = nextBlocked
+            ).onSuccess {
+                _adminPortalState.update {
+                    it.copy(
+                        isLoading = false,
+                        successMessage = if (nextBlocked) "Usuario @${user.username} bloqueado." else "Usuario @${user.username} desbloqueado."
+                    )
+                }
+                refreshAdminUsers()
+            }.onFailure { err ->
+                _adminPortalState.update {
+                    it.copy(isLoading = false, errorMessage = err.message ?: "No se pudo cambiar el estado del usuario.")
+                }
+            }
+        }
+    }
+
+    fun deleteAdminUser(user: AdminUserRecord) {
+        val url = CloudflareConfig.activeBaseUrl()
+        val token = adminSessionToken ?: return
+        _adminPortalState.update { it.copy(isLoading = true, errorMessage = null, successMessage = null) }
+        viewModelScope.launch {
+            cloudClient.deleteAdminUser(url, token, user.username).onSuccess {
+                _adminPortalState.update {
+                    it.copy(isLoading = false, successMessage = "Usuario @${user.username} eliminado.")
+                }
+                refreshAdminUsers()
+            }.onFailure { err ->
+                _adminPortalState.update {
+                    it.copy(isLoading = false, errorMessage = err.message ?: "No se pudo eliminar el usuario.")
+                }
+            }
+        }
+    }
+
+    fun refreshAdminChannels() {
+        val url = CloudflareConfig.activeBaseUrl()
+        val token = adminSessionToken ?: return
+        if (url.isBlank()) return
+        _adminPortalState.update { it.copy(isLoading = true, errorMessage = null) }
+        viewModelScope.launch {
+            cloudClient.fetchAdminChannels(url, token).onSuccess { list ->
+                _adminPortalState.update { it.copy(channelsList = list, isLoading = false) }
+            }.onFailure { err ->
+                _adminPortalState.update {
+                    it.copy(isLoading = false, errorMessage = err.message ?: "No se pudieron cargar los canales.")
+                }
+            }
+        }
+    }
+
+    fun toggleAdminChannelPrivate(channel: AdminChannelRecord) {
+        val url = CloudflareConfig.activeBaseUrl()
+        val token = adminSessionToken ?: return
+        val nextPrivate = !channel.isPrivate
+        _adminPortalState.update { it.copy(isLoading = true, errorMessage = null, successMessage = null) }
+        viewModelScope.launch {
+            cloudClient.updateAdminChannel(
+                rawBaseUrl = url,
+                adminToken = token,
+                channelId = channel.id,
+                isPrivate = nextPrivate
+            ).onSuccess {
+                _adminPortalState.update {
+                    it.copy(
+                        isLoading = false,
+                        successMessage = if (nextPrivate) "Canal ${channel.name} ahora es privado." else "Canal ${channel.name} ahora es público."
+                    )
+                }
+                refreshAdminChannels()
+            }.onFailure { err ->
+                _adminPortalState.update {
+                    it.copy(isLoading = false, errorMessage = err.message ?: "No se pudo cambiar la visibilidad del canal.")
+                }
+            }
+        }
+    }
+
+    fun toggleAdminChannelBlock(channel: AdminChannelRecord) {
+        val url = CloudflareConfig.activeBaseUrl()
+        val token = adminSessionToken ?: return
+        val nextBlocked = !channel.isBlocked
+        _adminPortalState.update { it.copy(isLoading = true, errorMessage = null, successMessage = null) }
+        viewModelScope.launch {
+            cloudClient.updateAdminChannel(
+                rawBaseUrl = url,
+                adminToken = token,
+                channelId = channel.id,
+                isBlocked = nextBlocked
+            ).onSuccess {
+                _adminPortalState.update {
+                    it.copy(
+                        isLoading = false,
+                        successMessage = if (nextBlocked) "Canal ${channel.name} bloqueado." else "Canal ${channel.name} desbloqueado."
+                    )
+                }
+                refreshAdminChannels()
+            }.onFailure { err ->
+                _adminPortalState.update {
+                    it.copy(isLoading = false, errorMessage = err.message ?: "No se pudo cambiar el estado del canal.")
+                }
+            }
+        }
+    }
+
+    fun changeAdminChannelPin(channel: AdminChannelRecord, newPin: String) {
+        val url = CloudflareConfig.activeBaseUrl()
+        val token = adminSessionToken ?: return
+        if (newPin.trim().length < 3) {
+            _adminPortalState.update { it.copy(errorMessage = "La clave del canal debe tener al menos 3 caracteres.") }
+            return
+        }
+        _adminPortalState.update { it.copy(isLoading = true, errorMessage = null, successMessage = null) }
+        viewModelScope.launch {
+            cloudClient.updateAdminChannel(
+                rawBaseUrl = url,
+                adminToken = token,
+                channelId = channel.id,
+                isPrivate = true,
+                pinCode = newPin.trim()
+            ).onSuccess {
+                _adminPortalState.update {
+                    it.copy(isLoading = false, successMessage = "Contraseña actualizada para ${channel.name}.")
+                }
+                refreshAdminChannels()
+            }.onFailure { err ->
+                _adminPortalState.update {
+                    it.copy(isLoading = false, errorMessage = err.message ?: "No se pudo cambiar la contraseña del canal.")
+                }
+            }
+        }
+    }
+
+    fun deleteAdminChannel(channel: AdminChannelRecord) {
+        val url = CloudflareConfig.activeBaseUrl()
+        val token = adminSessionToken ?: return
+        _adminPortalState.update { it.copy(isLoading = true, errorMessage = null, successMessage = null) }
+        viewModelScope.launch {
+            cloudClient.deleteAdminChannel(url, token, channel.id).onSuccess {
+                _adminPortalState.update {
+                    it.copy(isLoading = false, successMessage = "Canal ${channel.name} eliminado.")
+                }
+                refreshAdminChannels()
+            }.onFailure { err ->
+                _adminPortalState.update {
+                    it.copy(isLoading = false, errorMessage = err.message ?: "No se pudo eliminar el canal.")
+                }
+            }
+        }
+    }
+
+    fun uploadAdminTone(toneName: String, uri: Uri) {
+        val url = CloudflareConfig.activeBaseUrl()
+        val token = adminSessionToken ?: run {
+            _adminPortalState.update { it.copy(errorMessage = "Inicia sesión con un administrador del servidor.") }
+            return
+        }
+        _adminPortalState.update { it.copy(isLoading = true, errorMessage = null, successMessage = null) }
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val prep = withContext(Dispatchers.IO) {
+                runCatching {
+                    val mime = app.contentResolver.getType(uri) ?: "audio/mpeg"
+                    if (!mime.startsWith("audio/")) {
+                        error("Selecciona un archivo de audio válido.")
+                    }
+                    val displayName = resolveUriDisplayName(uri) ?: "tono.mp3"
+                    val safeName = displayName.replace(Regex("[^A-Za-z0-9._ -]"), "_").take(80)
+                    val tempFile = File(app.cacheDir, "admin_tone_${System.currentTimeMillis()}_$safeName")
+                    val maxBytes = 3L * 1024L * 1024L
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        tempFile.outputStream().use { output ->
+                            val buffer = ByteArray(8192)
+                            var total = 0L
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                total += read
+                                if (total > maxBytes) {
+                                    tempFile.delete()
+                                    error("El tono no puede superar 3 MB.")
+                                }
+                                output.write(buffer, 0, read)
+                            }
+                        }
+                    } ?: error("No se pudo leer el archivo de audio.")
+                    Triple(tempFile, safeName, mime)
+                }
+            }
+            prep.onSuccess { (tempFile, safeName, mime) ->
+                try {
+                    val effectiveName = toneName.trim().ifBlank { safeName.substringBeforeLast('.') }
+                    cloudClient.uploadServerTone(
+                        rawBaseUrl = url,
+                        adminToken = token,
+                        toneName = effectiveName,
+                        file = tempFile,
+                        fileName = safeName,
+                        mimeType = mime
+                    ).onSuccess {
+                        _adminPortalState.update {
+                            it.copy(isLoading = false, successMessage = "Tono \"$effectiveName\" subido al servidor.")
+                        }
+                        refreshAdminOverview()
+                    }.onFailure { err ->
+                        _adminPortalState.update {
+                            it.copy(isLoading = false, errorMessage = err.message ?: "No se pudo subir el tono.")
+                        }
+                    }
+                } finally {
+                    runCatching { tempFile.delete() }
+                }
+            }.onFailure { err ->
+                _adminPortalState.update {
+                    it.copy(isLoading = false, errorMessage = err.message ?: "No se pudo preparar el tono.")
+                }
+            }
+        }
+    }
+
+    fun deleteAdminTone(tone: ServerToneItem) {
+        val url = CloudflareConfig.activeBaseUrl()
+        val token = adminSessionToken ?: return
+        _adminPortalState.update { it.copy(isLoading = true, errorMessage = null, successMessage = null) }
+        viewModelScope.launch {
+            cloudClient.deleteServerTone(url, token, tone.id).onSuccess {
+                _adminPortalState.update {
+                    it.copy(isLoading = false, successMessage = "Tono \"${tone.name}\" eliminado.")
+                }
+                refreshAdminOverview()
+            }.onFailure { err ->
+                _adminPortalState.update {
+                    it.copy(isLoading = false, errorMessage = err.message ?: "No se pudo eliminar el tono.")
+                }
+            }
+        }
+    }
+
+    fun refreshServerTones(silent: Boolean = false) {
+        val url = CloudflareConfig.activeBaseUrl()
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            cloudClient.fetchServerTones(url).onSuccess { tones ->
+                _serverTones.value = tones
+                if (!silent) {
+                    emitToast("${tones.size} tonos disponibles en el servidor.")
+                }
+            }.onFailure {
+                if (!silent) emitToast("No se pudieron cargar los tonos del servidor.")
+            }
+        }
+    }
+
+    fun addLocalCustomToneFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val mime = app.contentResolver.getType(uri) ?: "audio/mpeg"
+                    if (!mime.startsWith("audio/")) {
+                        error("El archivo seleccionado no es un audio.")
+                    }
+                    val displayName = resolveUriDisplayName(uri) ?: "Mi tono"
+                    val cleanLabel = displayName.substringBeforeLast('.').take(48).ifBlank { "Mi tono" }
+                    val ext = displayName.substringAfterLast('.', "mp3").replace(Regex("[^A-Za-z0-9]"), "").take(8).ifBlank { "mp3" }
+                    val dir = File(app.filesDir, "custom_tones").apply { mkdirs() }
+                    val id = "loc_${System.currentTimeMillis()}"
+                    val dest = File(dir, "$id.$ext")
+                    val maxBytes = 5L * 1024L * 1024L
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { output ->
+                            val buffer = ByteArray(8192)
+                            var total = 0L
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                total += read
+                                if (total > maxBytes) {
+                                    dest.delete()
+                                    error("El tono propio no puede superar 5 MB.")
+                                }
+                                output.write(buffer, 0, read)
+                            }
+                        }
+                    } ?: error("No se pudo leer el archivo.")
+                    CustomToneRecord(id = id, name = cleanLabel, filePath = dest.absolutePath, isFromServer = false)
+                }
+            }
+            result.onSuccess { record ->
+                val updated = listOf(record) + _customTones.value
+                _customTones.value = updated
+                prefs.saveCustomTones(updated)
+                selectCustomTone(record)
+                emitToast("Tono propio guardado y activado.")
+            }.onFailure { err ->
+                emitToast(err.message ?: "No se pudo añadir el tono.")
+            }
+        }
+    }
+
+    fun downloadServerTone(tone: ServerToneItem) {
+        val url = CloudflareConfig.activeBaseUrl()
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val dir = File(app.filesDir, "custom_tones").apply { mkdirs() }
+            val ext = tone.fileName.substringAfterLast('.', "mp3").replace(Regex("[^A-Za-z0-9]"), "").take(8).ifBlank { "mp3" }
+            val safeId = tone.id.replace(Regex("[^A-Za-z0-9_-]"), "_")
+            val dest = File(dir, "srv_${safeId}.$ext")
+            cloudClient.downloadServerToneToFile(url, tone.id, dest).onSuccess { savedFile ->
+                val record = CustomToneRecord(
+                    id = "srv_${tone.id}",
+                    name = tone.name,
+                    filePath = savedFile.absolutePath,
+                    isFromServer = true
+                )
+                val updated = listOf(record) + _customTones.value.filterNot { it.id == record.id }
+                _customTones.value = updated
+                prefs.saveCustomTones(updated)
+                selectCustomTone(record)
+                emitToast("Tono \"${tone.name}\" descargado.")
+            }.onFailure { err ->
+                emitToast(err.message ?: "No se pudo descargar el tono.")
+            }
+        }
+    }
+
+    fun selectCustomTone(tone: CustomToneRecord) {
+        prefs.saveActiveCustomTone(tone.id, tone.filePath)
+        _userProfile.value = prefs.loadProfile()
+        audioEngine.playToneFilePreview(tone.filePath) { msg ->
+            emitToast(msg)
+        }
+    }
+
+    fun deleteCustomTone(tone: CustomToneRecord) {
+        runCatching { File(tone.filePath).delete() }
+        val updated = _customTones.value.filterNot { it.id == tone.id }
+        _customTones.value = updated
+        prefs.saveCustomTones(updated)
+        if (_userProfile.value.customToneId == tone.id) {
+            prefs.saveNotificationTone(_userProfile.value.notificationToneKey)
+            _userProfile.value = prefs.loadProfile()
+        }
+        emitToast("Tono eliminado.")
+    }
+
+    fun refreshStickerPacks(silent: Boolean = false) {
+        val url = CloudflareConfig.activeBaseUrl()
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            cloudClient.fetchStickerPacks(url).onSuccess { packs ->
+                if (packs.isNotEmpty()) {
+                    _stickerPacks.value = packs
+                }
+            }.onFailure {
+                if (!silent) emitToast("Usando paquetes de stickers locales.")
+            }
+        }
+    }
+
+    fun createCustomStickerFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val mime = app.contentResolver.getType(uri) ?: "image/jpeg"
+                    if (!mime.startsWith("image/")) {
+                        error("Selecciona una imagen válida para el sticker.")
+                    }
+                    val dir = File(app.filesDir, "custom_stickers").apply { mkdirs() }
+                    val id = "stk_${System.currentTimeMillis()}"
+                    val dest = File(dir, "$id.jpg")
+                    val maxBytes = 5L * 1024L * 1024L
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { output ->
+                            val buffer = ByteArray(8192)
+                            var total = 0L
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                total += read
+                                if (total > maxBytes) {
+                                    dest.delete()
+                                    error("La imagen del sticker no puede superar 5 MB.")
+                                }
+                                output.write(buffer, 0, read)
+                            }
+                        }
+                    } ?: error("No se pudo leer la imagen.")
+                    CustomStickerRecord(id = id, filePath = dest.absolutePath, label = "Mi sticker")
+                }
+            }
+            result.onSuccess { record ->
+                val updated = listOf(record) + _customStickers.value
+                _customStickers.value = updated
+                prefs.saveCustomStickers(updated)
+                emitToast("Sticker propio creado en Mis stickers.")
+            }.onFailure { err ->
+                emitToast(err.message ?: "No se pudo crear el sticker.")
+            }
+        }
+    }
+
+    fun deleteCustomSticker(record: CustomStickerRecord) {
+        runCatching { File(record.filePath).delete() }
+        val updated = _customStickers.value.filterNot { it.id == record.id }
+        _customStickers.value = updated
+        prefs.saveCustomStickers(updated)
+        emitToast("Sticker eliminado.")
+    }
+
+    fun downloadStickerPack(pack: RemoteStickerPack) {
+        val updated = _installedStickerPackIds.value + pack.id
+        _installedStickerPackIds.value = updated
+        prefs.saveInstalledStickerPackIds(updated)
+        emitToast("Paquete \"${pack.name}\" añadido a Mis stickers.")
+    }
+
+    fun removeStickerPack(pack: RemoteStickerPack) {
+        val updated = _installedStickerPackIds.value - pack.id
+        _installedStickerPackIds.value = updated
+        prefs.saveInstalledStickerPackIds(updated)
+        emitToast("Paquete \"${pack.name}\" quitado.")
+    }
+
+    fun sendStickerMessage(stickerCode: String, localPhotoPath: String?) {
+        val channelId = _activeChannelId.value ?: return
+        val profile = _userProfile.value
+        val senderPhone = profile.phoneNumber.ifBlank { "Sin número" }
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            database.messageDao().insertMessage(
+                MessageEntity(
+                    channelId = channelId,
+                    senderName = profile.displayName,
+                    senderPhone = senderPhone,
+                    isOutgoing = true,
+                    type = MessageType.STICKER.name,
+                    textContent = stickerCode,
+                    attachmentPath = localPhotoPath,
+                    attachmentName = if (localPhotoPath != null) "sticker.jpg" else null,
+                    attachmentMimeType = if (localPhotoPath != null) "image/jpeg" else null,
+                    attachmentSizeBytes = localPhotoPath?.let { runCatching { File(it).length() }.getOrDefault(0L) } ?: 0L,
+                    createdAt = now
+                )
+            )
+            database.channelDao().updateLastActivity(channelId, now, "Sticker")
+
+            val url = CloudflareConfig.activeBaseUrl()
+            val token = prefs.loadAuthToken()
+            val activeCh = channels.value.firstOrNull { it.id == channelId }
+            if (_serverStatus.value == ServerConnectionStatus.CONNECTED && url.isNotBlank() && token.isNotBlank() && activeCh != null) {
+                syncChannelWithServer(channelId)
+                if (!localPhotoPath.isNullOrBlank() && File(localPhotoPath).exists()) {
+                    cloudClient.uploadMediaFile(
+                        rawBaseUrl = url,
+                        token = token,
+                        androidId = androidId,
+                        file = File(localPhotoPath),
+                        displayName = "sticker.jpg",
+                        mimeType = "image/jpeg"
+                    ).onSuccess { uploaded ->
+                        cloudClient.sendMessage(
+                            rawBaseUrl = url,
+                            token = token,
+                            androidId = androidId,
+                            channelId = activeCh.code,
+                            type = "STICKER",
+                            textContent = stickerCode,
+                            mediaKey = uploaded.mediaKey,
+                            mediaName = uploaded.fileName,
+                            mediaMime = uploaded.mimeType,
+                            mediaSize = uploaded.sizeBytes
+                        ).onFailure { err ->
+                            if (err is SessionReplacedException) forceLogoutForOtherDevice(err.message)
+                        }
+                    }.onFailure { err ->
+                        if (err is SessionReplacedException) forceLogoutForOtherDevice(err.message)
+                    }
+                } else {
+                    cloudClient.sendMessage(
+                        rawBaseUrl = url,
+                        token = token,
+                        androidId = androidId,
+                        channelId = activeCh.code,
+                        type = "STICKER",
+                        textContent = stickerCode
+                    ).onFailure { err ->
+                        if (err is SessionReplacedException) forceLogoutForOtherDevice(err.message)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resolveUriDisplayName(uri: Uri): String? {
+        return runCatching {
+            getApplication<Application>().contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else null
+            }
+        }.getOrNull()
+    }
+
     fun emitToast(message: String) {
         _snackbarEvents.tryEmit(message)
     }
 
     override fun onCleared() {
+        adminSessionToken = null
         stopMicTest()
         toqueTimerJob?.cancel()
         outgoingToqueTimerJob?.cancel()

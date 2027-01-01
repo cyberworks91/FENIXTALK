@@ -32,11 +32,6 @@
 - **Mensajería efímera:** los mensajes y archivos temporales (videos máx. 5 MB, otros archivos máx. 15 MB) se eliminan del servidor en cuanto todos los reciben o automáticamente a los **3 días**.
 - **Actualizaciones integradas:** desde **Mi usuario y ajustes → Actualización**, la app consulta la última versión publicada en GitHub, muestra las novedades y te lleva a descargar el nuevo APK.
 
-### Cuenta de prueba
-
-- **Usuario:** `admin`
-- **Contraseña:** `123456`
-
 ---
 
 ## Instalación y actualización en Android
@@ -55,7 +50,7 @@ Consulta el historial completo en [CHANGELOG.md](./CHANGELOG.md).
 | Versión | Cambios destacados |
 | :--- | :--- |
 | **v1.0.x (Automática)** | Compilación automática en GitHub Actions en cada cambio, notas de versión generadas desde los commits, botón de descarga en el README y sección **Actualización** dentro de ajustes de usuario. |
-| **v1.0.0** | Identidad y logo **FenixTalk**, modo oscuro/claro/automático, subida de foto de perfil, ajustes de micrófono con filtros de voz, Toques de 10 segundos con celebración y rechazo silencioso, campanita de eventos pendientes, cuenta de prueba `admin/123456` y servidor único Cloudflare con almacenamiento temporal en **D1** (sin R2). |
+| **v1.0.0** | Identidad y logo **FenixTalk**, modo oscuro/claro/automático, subida de foto de perfil, ajustes de micrófono con filtros de voz, Toques de 10 segundos con celebración y rechazo silencioso, campanita de eventos pendientes y servidor único Cloudflare con almacenamiento temporal en **D1** (sin R2). |
 
 ---
 

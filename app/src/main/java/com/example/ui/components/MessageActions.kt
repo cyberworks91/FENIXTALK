@@ -124,6 +124,7 @@ fun MessageActionsSheet(
                         MessageType.FILE -> message.attachmentName ?: "Archivo adjunto"
                         MessageType.SYSTEM -> message.textContent
                         MessageType.TOQUE -> if (message.isOutgoing) "Le diste un toque" else "Te dio un toque"
+                        MessageType.STICKER -> "Sticker"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,

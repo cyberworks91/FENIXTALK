@@ -76,6 +76,7 @@ fun MessageBubble(
     onImageClick: (String) -> Unit,
     onOpenFileClick: (MessageEntity) -> Unit,
     onLongPress: ((MessageEntity) -> Unit)? = null,
+    availableStickerPacks: List<com.example.data.remote.RemoteStickerPack> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -376,6 +377,19 @@ fun MessageBubble(
                                 text = message.textContent,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextPrimary
+                            )
+                        }
+                    }
+
+                    MessageType.STICKER -> {
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            StickerBubbleContent(
+                                stickerCode = message.textContent,
+                                attachmentPath = message.attachmentPath,
+                                availablePacks = availableStickerPacks
                             )
                         }
                     }

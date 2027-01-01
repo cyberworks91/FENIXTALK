@@ -40,11 +40,13 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,10 +77,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AppThemeMode
 import com.example.data.local.AvatarOption
+import com.example.data.local.CustomToneRecord
 import com.example.data.local.NotificationToneOption
 import com.example.data.local.UserProfile
 import com.example.data.remote.ServerConnectionStatus
+import com.example.data.remote.ServerToneItem
 import com.example.data.remote.UpdateCheckState
+import com.example.data.repository.RadioRepository
 import com.example.ui.components.UserAvatarImage
 import com.example.ui.components.avatarIconFor
 import com.example.ui.theme.AnodizedSurface
@@ -111,7 +116,14 @@ fun UserSettingsScreen(
     onSaveProfile: (name: String, phone: String, avatarKey: String, toneKey: String, description: String) -> Unit,
     onToggleHoldMode: (Boolean) -> Unit,
     onLogout: () -> Unit,
-    onDeleteAccountRequest: () -> Unit
+    onDeleteAccountRequest: () -> Unit,
+    customTones: List<CustomToneRecord> = emptyList(),
+    serverTones: List<ServerToneItem> = emptyList(),
+    onRefreshServerTones: () -> Unit = {},
+    onPickCustomTone: () -> Unit = {},
+    onSelectCustomTone: (CustomToneRecord) -> Unit = {},
+    onDeleteCustomTone: (CustomToneRecord) -> Unit = {},
+    onDownloadServerTone: (ServerToneItem) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -568,7 +580,7 @@ fun UserSettingsScreen(
                         ) {
                             Column(modifier = Modifier.padding(6.dp)) {
                                 NotificationToneOption.entries.forEach { tone ->
-                                    val isSelected = selectedTone == tone.key
+                                    val isSelected = profile.customToneId.isEmpty() && selectedTone == tone.key
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -610,6 +622,211 @@ fun UserSettingsScreen(
                                                 tint = if (isSelected) RadioEmerald else TextTertiary,
                                                 modifier = Modifier.size(16.dp)
                                             )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onPickCustomTone,
+                            border = BorderStroke(1.dp, SignalAmber.copy(alpha = 0.65f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("upload_custom_tone_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Upload,
+                                contentDescription = null,
+                                tint = SignalAmber,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Subir mi propio tono (audio)",
+                                color = SignalAmber,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        if (customTones.isNotEmpty()) {
+                            Text(
+                                text = "Mis tonos guardados",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = TextSecondary
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = PanelElevated,
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(6.dp)) {
+                                    customTones.forEach { customTone ->
+                                        val isActive = profile.customToneId == customTone.id
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (isActive) RadioEmerald.copy(alpha = 0.14f) else Color.Transparent)
+                                                .clickable { onSelectCustomTone(customTone) }
+                                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                                                .testTag("custom_tone_${customTone.id}"),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.MusicNote,
+                                                contentDescription = null,
+                                                tint = if (isActive) RadioEmerald else SignalAmber,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = customTone.name,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal
+                                                    ),
+                                                    color = if (isActive) RadioEmerald else TextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = if (customTone.isFromServer) "Descargado del servidor" else "Tono propio",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TextTertiary
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onSelectCustomTone(customTone) },
+                                                modifier = Modifier.testTag("play_custom_tone_${customTone.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.VolumeUp,
+                                                    contentDescription = "Probar y usar tono",
+                                                    tint = if (isActive) RadioEmerald else TextSecondary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onDeleteCustomTone(customTone) },
+                                                modifier = Modifier.testTag("delete_custom_tone_${customTone.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                    contentDescription = "Eliminar tono",
+                                                    tint = DangerCoral,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Server downloadable tones
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Tonos del servidor (${serverTones.size})",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = TextSecondary
+                            )
+                            IconButton(
+                                onClick = onRefreshServerTones,
+                                modifier = Modifier.testTag("refresh_server_tones_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Actualizar tonos del servidor",
+                                    tint = SignalAmber,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        if (serverTones.isEmpty()) {
+                            Text(
+                                text = "Toca actualizar para buscar tonos nuevos publicados por el administrador.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextTertiary
+                            )
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = PanelElevated,
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(6.dp)) {
+                                    serverTones.forEach { sTone ->
+                                        val downloaded = customTones.firstOrNull { it.id == "srv_${sTone.id}" || it.id == sTone.id }
+                                        val isActive = downloaded != null && profile.customToneId == downloaded.id
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.MusicNote,
+                                                contentDescription = null,
+                                                tint = if (isActive) RadioEmerald else SignalAmber,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = sTone.name,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = if (isActive) RadioEmerald else TextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = RadioRepository.formatFileSize(sTone.sizeBytes),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TextTertiary
+                                                )
+                                            }
+                                            if (downloaded != null) {
+                                                OutlinedButton(
+                                                    onClick = { onSelectCustomTone(downloaded) },
+                                                    border = BorderStroke(
+                                                        1.dp,
+                                                        if (isActive) RadioEmerald else SignalAmber.copy(alpha = 0.6f)
+                                                    ),
+                                                    modifier = Modifier.height(48.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (isActive) "Activo" else "Usar",
+                                                        color = if (isActive) RadioEmerald else SignalAmber,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            } else {
+                                                OutlinedButton(
+                                                    onClick = { onDownloadServerTone(sTone) },
+                                                    border = BorderStroke(1.dp, SignalAmber.copy(alpha = 0.65f)),
+                                                    modifier = Modifier
+                                                        .height(48.dp)
+                                                        .testTag("download_server_tone_${sTone.id}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Download,
+                                                        contentDescription = null,
+                                                        tint = SignalAmber,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Bajar", color = SignalAmber, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
                                         }
                                     }
                                 }

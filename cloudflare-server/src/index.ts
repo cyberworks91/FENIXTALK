@@ -15,6 +15,8 @@ interface AuthUser {
   description: string;
   avatarKey: string;
   sessionVersion: number;
+  isAppAdmin?: boolean;
+  isBlocked?: boolean;
 }
 
 const DEFAULT_MAX_VIDEO_BYTES = 5 * 1024 * 1024; // 5 MB
@@ -53,7 +55,7 @@ function json(data: unknown, status = 200, request?: Request, env?: Env): Respon
   const reqOrigin = request?.headers.get("Origin");
   if (allowedOrigin && reqOrigin === allowedOrigin) {
     headers["Access-Control-Allow-Origin"] = allowedOrigin;
-    headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-Device-Id, X-Media-Name, X-Media-Mime";
+    headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-Device-Id, X-Media-Name, X-Media-Mime, X-Tone-Name";
     headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS";
     headers["Vary"] = "Origin";
   }
@@ -191,9 +193,10 @@ async function authenticateRequest(request: Request, env: Env): Promise<AuthResu
   }
 
   const tokenHash = await sha256Hex(token);
+  await ensureFeatureSchema(env);
   const row = await env.DB.prepare(
     `SELECT phone_normalized, phone_raw, username, display_name, description, avatar_key,
-            device_id_hash, token_hash, session_version
+            device_id_hash, token_hash, session_version, is_app_admin, is_blocked
      FROM users WHERE token_hash = ? LIMIT 1`
   )
     .bind(tokenHash)
@@ -207,6 +210,8 @@ async function authenticateRequest(request: Request, env: Env): Promise<AuthResu
       device_id_hash: string | null;
       token_hash: string;
       session_version: number;
+      is_app_admin: number;
+      is_blocked: number;
     }>();
 
   if (!row || !timingSafeEqualHex(row.token_hash, tokenHash)) {
@@ -224,6 +229,14 @@ async function authenticateRequest(request: Request, env: Env): Promise<AuthResu
       };
     }
     return { user: null, code: "UNAUTHORIZED", error: "Sesión no válida. Inicia sesión de nuevo." };
+  }
+
+  if (row.is_blocked === 1) {
+    return {
+      user: null,
+      code: "UNAUTHORIZED",
+      error: "Tu cuenta ha sido bloqueada por un administrador.",
+    };
   }
 
   if (row.device_id_hash && rawDeviceId.length >= 4) {
@@ -246,6 +259,8 @@ async function authenticateRequest(request: Request, env: Env): Promise<AuthResu
       description: row.description,
       avatarKey: row.avatar_key,
       sessionVersion: row.session_version,
+      isAppAdmin: row.is_app_admin === 1,
+      isBlocked: row.is_blocked === 1,
     },
   };
 }
@@ -280,6 +295,163 @@ async function isMemberOfChannel(
 }
 
 let mediaTablesReady = false;
+let adminColumnReady = false;
+let featureSchemaReady = false;
+
+const MAX_TONE_BYTES = 3 * 1024 * 1024; // 3 MB limit for notification tones
+const D1_STORAGE_QUOTA_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB D1 limit reference
+
+const DEFAULT_STICKER_PACKS = [
+  {
+    id: "pack-radio-tactico",
+    name: "Radio Táctica",
+    description: "Expresiones rápidas para canales y operativos de voz.",
+    category: "Radio",
+    previewEmoji: "📻",
+    items: [
+      { id: "rt-roger", emoji: "🫡", label: "Roger!" },
+      { id: "rt-copy", emoji: "📡", label: "Copiado" },
+      { id: "rt-over", emoji: "🎙️", label: "Cambio" },
+      { id: "rt-alert", emoji: "🚨", label: "Alerta" },
+      { id: "rt-route", emoji: "🛣️", label: "En ruta" },
+      { id: "rt-base", emoji: "🏠", label: "En base" },
+      { id: "rt-standby", emoji: "⏳", label: "Espera" },
+      { id: "rt-ok", emoji: "✅", label: "Confirmado" },
+    ],
+  },
+  {
+    id: "pack-fenix-animo",
+    name: "Fenix Ánimo",
+    description: "Reacciones con energía para tus chats diarios.",
+    category: "Reacciones",
+    previewEmoji: "🔥",
+    items: [
+      { id: "fa-fire", emoji: "🔥", label: "Fuego" },
+      { id: "fa-coffee", emoji: "☕", label: "Café" },
+      { id: "fa-party", emoji: "🎉", label: "Genial" },
+      { id: "fa-laugh", emoji: "😂", label: "Jajaja" },
+      { id: "fa-heart", emoji: "❤️", label: "Gracias" },
+      { id: "fa-clap", emoji: "👏", label: "Bravo" },
+      { id: "fa-cool", emoji: "😎", label: "Listo" },
+      { id: "fa-rocket", emoji: "🚀", label: "Vamos" },
+    ],
+  },
+  {
+    id: "pack-equipo-campo",
+    name: "Equipo en Campo",
+    description: "Íconos útiles para trabajo, clima y transporte.",
+    category: "Trabajo",
+    previewEmoji: "🚚",
+    items: [
+      { id: "ec-truck", emoji: "🚚", label: "Unidad" },
+      { id: "ec-rain", emoji: "🌧️", label: "Lluvia" },
+      { id: "ec-wrench", emoji: "🔧", label: "Soporte" },
+      { id: "ec-pin", emoji: "📍", label: "Ubicación" },
+      { id: "ec-battery", emoji: "🔋", label: "Batería" },
+      { id: "ec-shield", emoji: "🛡️", label: "Seguro" },
+      { id: "ec-clock", emoji: "⏰", label: "Puntual" },
+      { id: "ec-night", emoji: "🌙", label: "Turno noche" },
+    ],
+  },
+];
+
+async function ensureAppAdminColumn(env: Env): Promise<void> {
+  if (adminColumnReady) return;
+  const info = await env.DB.prepare(`PRAGMA table_info(users)`).all<{ name: string }>();
+  const hasCol = (info.results ?? []).some((col) => col.name === "is_app_admin");
+  if (!hasCol) {
+    await env.DB.prepare(
+      `ALTER TABLE users ADD COLUMN is_app_admin INTEGER NOT NULL DEFAULT 0`
+    ).run();
+  }
+  adminColumnReady = true;
+}
+
+async function ensureFeatureSchema(env: Env): Promise<void> {
+  if (featureSchemaReady) return;
+  await ensureAppAdminColumn(env);
+  await ensureMediaTables(env);
+
+  const userCols = await env.DB.prepare(`PRAGMA table_info(users)`).all<{ name: string }>();
+  if (!(userCols.results ?? []).some((c) => c.name === "is_blocked")) {
+    await env.DB.prepare(`ALTER TABLE users ADD COLUMN is_blocked INTEGER NOT NULL DEFAULT 0`).run();
+  }
+
+  const channelCols = await env.DB.prepare(`PRAGMA table_info(channels)`).all<{ name: string }>();
+  const chNames = new Set((channelCols.results ?? []).map((c) => c.name));
+  if (!chNames.has("is_blocked")) {
+    await env.DB.prepare(`ALTER TABLE channels ADD COLUMN is_blocked INTEGER NOT NULL DEFAULT 0`).run();
+  }
+  if (!chNames.has("pin_hash")) {
+    await env.DB.prepare(`ALTER TABLE channels ADD COLUMN pin_hash TEXT`).run();
+  }
+
+  await env.DB.batch([
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS custom_tones (
+         id TEXT PRIMARY KEY,
+         name TEXT NOT NULL,
+         file_name TEXT NOT NULL,
+         mime_type TEXT NOT NULL,
+         size_bytes INTEGER NOT NULL,
+         total_chunks INTEGER NOT NULL,
+         uploaded_by TEXT NOT NULL,
+         created_at INTEGER NOT NULL
+       )`
+    ),
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS custom_tone_chunks (
+         tone_id TEXT NOT NULL,
+         chunk_index INTEGER NOT NULL,
+         chunk_data TEXT NOT NULL,
+         PRIMARY KEY (tone_id, chunk_index),
+         FOREIGN KEY (tone_id) REFERENCES custom_tones(id) ON DELETE CASCADE
+       )`
+    ),
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS sticker_packs (
+         id TEXT PRIMARY KEY,
+         name TEXT NOT NULL,
+         description TEXT NOT NULL,
+         category TEXT NOT NULL,
+         preview_emoji TEXT NOT NULL,
+         items_json TEXT NOT NULL,
+         created_at INTEGER NOT NULL
+       )`
+    ),
+  ]);
+
+  const now = Date.now();
+  for (const pack of DEFAULT_STICKER_PACKS) {
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO sticker_packs (id, name, description, category, preview_emoji, items_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        pack.id,
+        pack.name,
+        pack.description,
+        pack.category,
+        pack.previewEmoji,
+        JSON.stringify(pack.items),
+        now
+      )
+      .run();
+  }
+
+  featureSchemaReady = true;
+}
+
+async function requireAppAdmin(request: Request, env: Env): Promise<{ user: AuthUser | null; errorResponse?: Response }> {
+  const caller = await authenticateRequest(request, env);
+  if (!caller.user) {
+    return { user: null, errorResponse: json({ error: caller.error ?? "No autorizado." }, 401, request, env) };
+  }
+  if (!caller.user.isAppAdmin) {
+    return { user: null, errorResponse: json({ error: "Solo los administradores pueden realizar esta acción." }, 403, request, env) };
+  }
+  return { user: caller.user };
+}
 
 async function ensureMediaTables(env: Env): Promise<void> {
   if (mediaTablesReady) return;
@@ -399,7 +571,7 @@ export default {
         {
           ok: true,
           service: "fenixtalk-server",
-          schemaVersion: 2,
+          schemaVersion: 4,
           mediaStorage: "d1",
           maxVideoBytes: getMaxVideoBytes(env),
           maxFileBytes: getMaxFileBytes(env),
@@ -528,9 +700,10 @@ export default {
         return json({ error: "Completa usuario y contraseña." }, 400, request, env);
       }
 
+      await ensureFeatureSchema(env);
       const row = await env.DB.prepare(
         `SELECT phone_normalized, phone_raw, username, password_hash, device_id_hash,
-                display_name, description, avatar_key, token_hash, session_version
+                display_name, description, avatar_key, token_hash, session_version, is_blocked
          FROM users WHERE username = ? LIMIT 1`
       )
         .bind(username)
@@ -545,10 +718,14 @@ export default {
           avatar_key: string;
           token_hash: string;
           session_version: number;
+          is_blocked: number;
         }>();
 
       if (!row || !(await verifyPassword(password, row.password_hash))) {
         return json({ error: "Usuario o contraseña incorrectos." }, 401, request, env);
+      }
+      if (row.is_blocked === 1) {
+        return json({ error: "Tu cuenta está bloqueada por un administrador." }, 403, request, env);
       }
 
       const newDeviceHash = await hashDeviceId(androidId);
@@ -601,6 +778,741 @@ export default {
         request,
         env
       );
+    }
+
+    // Public admin bootstrap status (reveals only whether at least 1 server admin exists)
+    if (path === "/api/admin/status" && method === "GET") {
+      await ensureAppAdminColumn(env);
+      const countRow = await env.DB.prepare(
+        `SELECT COUNT(*) AS total FROM users WHERE is_app_admin = 1`
+      ).first<{ total: number }>();
+      return json(
+        { ok: true, hasServerAdmins: (countRow?.total ?? 0) > 0 },
+        200,
+        request,
+        env
+      );
+    }
+
+    // Dedicated Administrator login (only users with is_app_admin = 1)
+    if (path === "/api/admin/login" && method === "POST") {
+      await ensureAppAdminColumn(env);
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const username = normalizeUsername(String(body?.username ?? ""));
+      const password = String(body?.password ?? "");
+
+      if (!username || !password) {
+        return json({ error: "Completa usuario y contraseña de administrador." }, 400, request, env);
+      }
+
+      await ensureFeatureSchema(env);
+      const row = await env.DB.prepare(
+        `SELECT phone_normalized, phone_raw, username, password_hash,
+                display_name, description, avatar_key, session_version, is_app_admin, is_blocked
+         FROM users WHERE username = ? LIMIT 1`
+      )
+        .bind(username)
+        .first<{
+          phone_normalized: string;
+          phone_raw: string;
+          username: string;
+          password_hash: string;
+          display_name: string;
+          description: string;
+          avatar_key: string;
+          session_version: number;
+          is_app_admin: number;
+          is_blocked: number;
+        }>();
+
+      if (!row || !(await verifyPassword(password, row.password_hash))) {
+        return json({ error: "Credenciales de administrador incorrectas." }, 401, request, env);
+      }
+      if (row.is_blocked === 1) {
+        return json({ error: "Esta cuenta de administrador está bloqueada." }, 403, request, env);
+      }
+      if (row.is_app_admin !== 1) {
+        return json(
+          { error: "Esta cuenta no tiene permisos de administrador." },
+          403,
+          request,
+          env
+        );
+      }
+
+      const rawToken = generateOpaqueToken();
+      const newTokenHash = await sha256Hex(rawToken);
+      const now = Date.now();
+      const nextSessionVersion = (row.session_version ?? 1) + 1;
+
+      await env.DB.prepare(
+        `UPDATE users SET token_hash = ?, session_version = ?, updated_at = ?
+         WHERE phone_normalized = ?`
+      )
+        .bind(newTokenHash, nextSessionVersion, now, row.phone_normalized)
+        .run();
+
+      return json(
+        {
+          token: rawToken,
+          admin: {
+            username: row.username,
+            displayName: row.display_name,
+            phoneRaw: row.phone_raw,
+          },
+          hasServerAdmins: true,
+        },
+        200,
+        request,
+        env
+      );
+    }
+
+    // Register a new server-side Admin:
+    // - Allowed once without Bearer token ONLY when 0 admins exist in D1 (initial bootstrap).
+    // - Strictly requires an authenticated server admin token once >= 1 admin exists.
+    if (path === "/api/admin/register-admin" && method === "POST") {
+      await ensureAppAdminColumn(env);
+      const countRow = await env.DB.prepare(
+        `SELECT COUNT(*) AS total FROM users WHERE is_app_admin = 1`
+      ).first<{ total: number }>();
+      const existingAdminCount = countRow?.total ?? 0;
+
+      if (existingAdminCount > 0) {
+        const caller = await authenticateRequest(request, env);
+        if (!caller.user) {
+          return json(
+            { error: "Se requiere sesión de administrador para crear otro administrador." },
+            401,
+            request,
+            env
+          );
+        }
+        if (!caller.user.isAppAdmin) {
+          return json(
+            { error: "Solo los administradores registrados pueden crear nuevos administradores." },
+            403,
+            request,
+            env
+          );
+        }
+      }
+
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const username = normalizeUsername(String(body?.username ?? ""));
+      const password = String(body?.password ?? "");
+      const confirmPassword = String(body?.confirmPassword ?? "");
+      const displayName = String(body?.displayName ?? "").trim().slice(0, 60) || username;
+      const phoneRaw = String(body?.phoneNumber ?? "").trim();
+      const phoneDigits = phoneRaw.replace(/\D/g, "");
+
+      if (!USERNAME_REGEX.test(username)) {
+        return json(
+          { error: "El usuario debe tener entre 3 y 32 caracteres (letras, números, . _ -)." },
+          400,
+          request,
+          env
+        );
+      }
+      if (password.length < 6 || password.length > 128) {
+        return json({ error: "La contraseña debe tener entre 6 y 128 caracteres." }, 400, request, env);
+      }
+      if (password !== confirmPassword) {
+        return json({ error: "Las contraseñas no coinciden." }, 400, request, env);
+      }
+      if (phoneRaw.length > 0 && phoneDigits.length < 6) {
+        return json({ error: "Número de teléfono inválido." }, 400, request, env);
+      }
+
+      const phoneNormalized = phoneRaw.length > 0 ? normalizePhone(phoneRaw) : `admin:${username}`;
+      const existing = await env.DB.prepare(
+        `SELECT username FROM users WHERE username = ? OR phone_normalized = ? LIMIT 1`
+      )
+        .bind(username, phoneNormalized)
+        .first<{ username: string }>();
+
+      if (existing) {
+        return json(
+          { error: "Ese usuario o número ya está registrado en el servidor." },
+          409,
+          request,
+          env
+        );
+      }
+
+      const passwordHash = await hashPassword(password);
+      const rawToken = generateOpaqueToken();
+      const tokenHash = await sha256Hex(rawToken);
+      const now = Date.now();
+
+      await env.DB.prepare(
+        `INSERT INTO users (
+           phone_normalized, phone_raw, username, password_hash, device_id_hash,
+           display_name, description, avatar_key, token_hash, session_version, is_app_admin, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, NULL, ?, 'Administrador FenixTalk', 'shield', ?, 1, 1, ?, ?)`
+      )
+        .bind(
+          phoneNormalized,
+          phoneRaw,
+          username,
+          passwordHash,
+          displayName,
+          tokenHash,
+          now,
+          now
+        )
+        .run();
+
+      return json(
+        {
+          ok: true,
+          bootstrappedFirstAdmin: existingAdminCount === 0,
+          token: existingAdminCount === 0 ? rawToken : undefined,
+          admin: { username, displayName, phoneRaw, createdAt: now },
+        },
+        201,
+        request,
+        env
+      );
+    }
+
+    // List registered server admins (strictly requires authenticated is_app_admin = 1)
+    if (path === "/api/admin/list" && method === "GET") {
+      const caller = await authenticateRequest(request, env);
+      if (!caller.user) {
+        return json({ error: "No autorizado." }, 401, request, env);
+      }
+      if (!caller.user.isAppAdmin) {
+        return json({ error: "Solo los administradores pueden consultar esta lista." }, 403, request, env);
+      }
+      const rows = await env.DB.prepare(
+        `SELECT username, display_name AS displayName, phone_raw AS phoneRaw, created_at AS createdAt
+         FROM users WHERE is_app_admin = 1 ORDER BY created_at ASC`
+      ).all();
+      return json({ ok: true, admins: rows.results ?? [] }, 200, request, env);
+    }
+
+    // Public catalog endpoints for client apps (server tones & downloadable sticker packs)
+    if (path === "/api/tones" && method === "GET") {
+      await ensureFeatureSchema(env);
+      const rows = await env.DB.prepare(
+        `SELECT id, name, file_name AS fileName, mime_type AS mimeType, size_bytes AS sizeBytes,
+                uploaded_by AS uploadedBy, created_at AS createdAt
+         FROM custom_tones ORDER BY created_at DESC`
+      ).all();
+      return json({ ok: true, tones: rows.results ?? [] }, 200, request, env);
+    }
+
+    const toneAudioMatch = path.match(/^\/api\/tones\/([^/]+)\/audio$/);
+    if (toneAudioMatch && method === "GET") {
+      await ensureFeatureSchema(env);
+      const toneId = decodeURIComponent(toneAudioMatch[1]);
+      const meta = await env.DB.prepare(
+        `SELECT file_name, mime_type, size_bytes, total_chunks FROM custom_tones WHERE id = ? LIMIT 1`
+      )
+        .bind(toneId)
+        .first<{ file_name: string; mime_type: string; size_bytes: number; total_chunks: number }>();
+      if (!meta) return json({ error: "Tono no encontrado." }, 404, request, env);
+
+      const parts: Uint8Array[] = [];
+      let totalLen = 0;
+      for (let start = 0; start < meta.total_chunks; start += MEDIA_READ_PAGE_SIZE) {
+        const end = start + MEDIA_READ_PAGE_SIZE;
+        const page = await env.DB.prepare(
+          `SELECT chunk_data FROM custom_tone_chunks
+           WHERE tone_id = ? AND chunk_index >= ? AND chunk_index < ?
+           ORDER BY chunk_index ASC`
+        )
+          .bind(toneId, start, end)
+          .all<{ chunk_data: string }>();
+        for (const r of page.results ?? []) {
+          const decoded = base64ToBytes(r.chunk_data);
+          parts.push(decoded);
+          totalLen += decoded.length;
+        }
+      }
+      const merged = new Uint8Array(totalLen);
+      let offset = 0;
+      for (const p of parts) {
+        merged.set(p, offset);
+        offset += p.length;
+      }
+      return new Response(merged, {
+        status: 200,
+        headers: {
+          "Content-Type": meta.mime_type || "audio/mpeg",
+          "Content-Length": String(merged.length),
+          "Content-Disposition": `attachment; filename="${meta.file_name.replace(/"/g, "")}"`,
+          "Cache-Control": "public, max-age=86400",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
+
+    if (path === "/api/sticker-packs" && method === "GET") {
+      await ensureFeatureSchema(env);
+      const rows = await env.DB.prepare(
+        `SELECT id, name, description, category, preview_emoji AS previewEmoji, items_json AS itemsJson, created_at AS createdAt
+         FROM sticker_packs ORDER BY created_at ASC`
+      ).all<{
+        id: string;
+        name: string;
+        description: string;
+        category: string;
+        previewEmoji: string;
+        itemsJson: string;
+        createdAt: number;
+      }>();
+      const packs = (rows.results ?? []).map((r) => ({
+        id: r.id,
+        name: r.name,
+        description: r.description,
+        category: r.category,
+        previewEmoji: r.previewEmoji,
+        items: (() => {
+          try {
+            return JSON.parse(r.itemsJson);
+          } catch {
+            return [];
+          }
+        })(),
+        createdAt: r.createdAt,
+      }));
+      return json({ ok: true, packs }, 200, request, env);
+    }
+
+    // Admin overview: storage metrics & DB status
+    if (path === "/api/admin/overview" && method === "GET") {
+      const check = await requireAppAdmin(request, env);
+      if (check.errorResponse) return check.errorResponse;
+      await ensureFeatureSchema(env);
+
+      const [
+        usersCount,
+        blockedUsersCount,
+        adminsCount,
+        channelsCount,
+        blockedChannelsCount,
+        pendingCount,
+        mediaAgg,
+        tonesAgg,
+        packsCount,
+      ] = await Promise.all([
+        env.DB.prepare(`SELECT COUNT(*) AS c FROM users`).first<{ c: number }>(),
+        env.DB.prepare(`SELECT COUNT(*) AS c FROM users WHERE is_blocked = 1`).first<{ c: number }>(),
+        env.DB.prepare(`SELECT COUNT(*) AS c FROM users WHERE is_app_admin = 1`).first<{ c: number }>(),
+        env.DB.prepare(`SELECT COUNT(*) AS c FROM channels`).first<{ c: number }>(),
+        env.DB.prepare(`SELECT COUNT(*) AS c FROM channels WHERE is_blocked = 1`).first<{ c: number }>(),
+        env.DB.prepare(`SELECT COUNT(*) AS c FROM pending_messages`).first<{ c: number }>(),
+        env.DB.prepare(`SELECT COUNT(*) AS c, COALESCE(SUM(size_bytes), 0) AS bytes, COALESCE(SUM(total_chunks), 0) AS chunks FROM ephemeral_media`).first<{ c: number; bytes: number; chunks: number }>(),
+        env.DB.prepare(`SELECT COUNT(*) AS c, COALESCE(SUM(size_bytes), 0) AS bytes, COALESCE(SUM(total_chunks), 0) AS chunks FROM custom_tones`).first<{ c: number; bytes: number; chunks: number }>(),
+        env.DB.prepare(`SELECT COUNT(*) AS c FROM sticker_packs`).first<{ c: number }>(),
+      ]);
+
+      const mediaBytes = Number(mediaAgg?.bytes ?? 0);
+      const toneBytes = Number(tonesAgg?.bytes ?? 0);
+      const estimatedUsedBytes = mediaBytes + toneBytes + ((usersCount?.c ?? 0) * 1024) + ((channelsCount?.c ?? 0) * 512) + ((pendingCount?.c ?? 0) * 512);
+
+      return json(
+        {
+          ok: true,
+          dbStatus: "online",
+          schemaVersion: 4,
+          mediaStorage: "d1",
+          serverTime: Date.now(),
+          storage: {
+            quotaBytes: D1_STORAGE_QUOTA_BYTES,
+            usedBytes: estimatedUsedBytes,
+            mediaBytes,
+            mediaCount: Number(mediaAgg?.c ?? 0),
+            mediaChunks: Number(mediaAgg?.chunks ?? 0),
+            toneBytes,
+            toneCount: Number(tonesAgg?.c ?? 0),
+            toneChunks: Number(tonesAgg?.chunks ?? 0),
+          },
+          counts: {
+            users: Number(usersCount?.c ?? 0),
+            blockedUsers: Number(blockedUsersCount?.c ?? 0),
+            admins: Number(adminsCount?.c ?? 0),
+            channels: Number(channelsCount?.c ?? 0),
+            blockedChannels: Number(blockedChannelsCount?.c ?? 0),
+            pendingMessages: Number(pendingCount?.c ?? 0),
+            tones: Number(tonesAgg?.c ?? 0),
+            stickerPacks: Number(packsCount?.c ?? 0),
+          },
+        },
+        200,
+        request,
+        env
+      );
+    }
+
+    // Admin Users CRUD
+    if (path === "/api/admin/users" && method === "GET") {
+      const check = await requireAppAdmin(request, env);
+      if (check.errorResponse) return check.errorResponse;
+      await ensureFeatureSchema(env);
+      const rows = await env.DB.prepare(
+        `SELECT phone_normalized AS phoneNormalized, phone_raw AS phoneRaw, username,
+                display_name AS displayName, description, avatar_key AS avatarKey,
+                is_app_admin AS isAppAdmin, is_blocked AS isBlocked,
+                created_at AS createdAt, updated_at AS updatedAt
+         FROM users ORDER BY created_at DESC`
+      ).all();
+      const users = (rows.results ?? []).map((u: Record<string, unknown>) => ({
+        phoneNormalized: String(u.phoneNormalized ?? ""),
+        phoneRaw: String(u.phoneRaw ?? ""),
+        username: String(u.username ?? ""),
+        displayName: String(u.displayName ?? ""),
+        description: String(u.description ?? ""),
+        avatarKey: String(u.avatarKey ?? "person"),
+        isAppAdmin: Number(u.isAppAdmin ?? 0) === 1,
+        isBlocked: Number(u.isBlocked ?? 0) === 1,
+        createdAt: Number(u.createdAt ?? 0),
+        updatedAt: Number(u.updatedAt ?? 0),
+      }));
+      return json({ ok: true, users }, 200, request, env);
+    }
+
+    if (path === "/api/admin/users" && method === "POST") {
+      const check = await requireAppAdmin(request, env);
+      if (check.errorResponse) return check.errorResponse;
+      await ensureFeatureSchema(env);
+
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const username = normalizeUsername(String(body?.username ?? ""));
+      const password = String(body?.password ?? "");
+      const displayName = String(body?.displayName ?? "").trim().slice(0, 60) || username;
+      const description = String(body?.description ?? "").trim().slice(0, 200);
+      const phoneRaw = String(body?.phoneNumber ?? "").trim();
+      const isAppAdmin = body?.isAppAdmin ? 1 : 0;
+
+      if (!USERNAME_REGEX.test(username)) {
+        return json({ error: "Usuario inválido (3-32 caracteres: a-z, 0-9, . _ -)." }, 400, request, env);
+      }
+      if (password.length < 6 || password.length > 128) {
+        return json({ error: "La contraseña debe tener entre 6 y 128 caracteres." }, 400, request, env);
+      }
+      const phoneDigits = phoneRaw.replace(/\D/g, "");
+      if (phoneRaw.length > 0 && phoneDigits.length < 6) {
+        return json({ error: "Número de teléfono inválido." }, 400, request, env);
+      }
+
+      const phoneNormalized = phoneRaw.length > 0 ? normalizePhone(phoneRaw) : `user:${username}`;
+      const existing = await env.DB.prepare(
+        `SELECT username FROM users WHERE username = ? OR phone_normalized = ? LIMIT 1`
+      )
+        .bind(username, phoneNormalized)
+        .first();
+      if (existing) {
+        return json({ error: "Ese usuario o teléfono ya está registrado." }, 409, request, env);
+      }
+
+      const passwordHash = await hashPassword(password);
+      const tokenHash = await sha256Hex(generateOpaqueToken());
+      const now = Date.now();
+      await env.DB.prepare(
+        `INSERT INTO users (
+           phone_normalized, phone_raw, username, password_hash, device_id_hash,
+           display_name, description, avatar_key, token_hash, session_version,
+           is_app_admin, is_blocked, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, 1, ?, 0, ?, ?)`
+      )
+        .bind(
+          phoneNormalized,
+          phoneRaw,
+          username,
+          passwordHash,
+          displayName,
+          description,
+          isAppAdmin === 1 ? "shield" : "person",
+          tokenHash,
+          isAppAdmin,
+          now,
+          now
+        )
+        .run();
+
+      return json({ ok: true, username }, 201, request, env);
+    }
+
+    const adminUserMatch = path.match(/^\/api\/admin\/users\/([^/]+)$/);
+    if (adminUserMatch && method === "PUT") {
+      const check = await requireAppAdmin(request, env);
+      if (check.errorResponse || !check.user) return check.errorResponse!;
+      await ensureFeatureSchema(env);
+
+      const targetUsername = normalizeUsername(decodeURIComponent(adminUserMatch[1]));
+      const existing = await env.DB.prepare(
+        `SELECT phone_normalized, phone_raw, username, display_name, description,
+                is_app_admin, is_blocked, token_hash
+         FROM users WHERE username = ? LIMIT 1`
+      )
+        .bind(targetUsername)
+        .first<{
+          phone_normalized: string;
+          phone_raw: string;
+          username: string;
+          display_name: string;
+          description: string;
+          is_app_admin: number;
+          is_blocked: number;
+          token_hash: string;
+        }>();
+      if (!existing) return json({ error: "Usuario no encontrado." }, 404, request, env);
+
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const displayName = body?.displayName !== undefined
+        ? String(body.displayName).trim().slice(0, 60) || existing.display_name
+        : existing.display_name;
+      const description = body?.description !== undefined
+        ? String(body.description).trim().slice(0, 200)
+        : existing.description;
+      const phoneRaw = body?.phoneNumber !== undefined
+        ? String(body.phoneNumber).trim()
+        : existing.phone_raw;
+      const isAppAdmin = body?.isAppAdmin !== undefined
+        ? (body.isAppAdmin ? 1 : 0)
+        : existing.is_app_admin;
+      const isBlocked = body?.isBlocked !== undefined
+        ? (body.isBlocked ? 1 : 0)
+        : existing.is_blocked;
+      const newPassword = body?.password !== undefined ? String(body.password) : "";
+
+      if (targetUsername === check.user.username && isBlocked === 1) {
+        return json({ error: "No puedes bloquear tu propia cuenta de administrador." }, 400, request, env);
+      }
+      if (newPassword.length > 0 && (newPassword.length < 6 || newPassword.length > 128)) {
+        return json({ error: "La nueva contraseña debe tener entre 6 y 128 caracteres." }, 400, request, env);
+      }
+      const now = Date.now();
+      let nextTokenHash = existing.token_hash;
+      const shouldRevoke = newPassword.length > 0 || (isBlocked === 1 && existing.is_blocked === 0);
+      if (shouldRevoke) {
+        nextTokenHash = await sha256Hex(generateOpaqueToken());
+      }
+
+      if (newPassword.length > 0) {
+        const passwordHash = await hashPassword(newPassword);
+        await env.DB.prepare(
+          `UPDATE users
+           SET display_name = ?, description = ?, phone_raw = ?, password_hash = ?,
+               is_app_admin = ?, is_blocked = ?, token_hash = ?, updated_at = ?
+           WHERE username = ?`
+        )
+          .bind(displayName, description, phoneRaw, passwordHash, isAppAdmin, isBlocked, nextTokenHash, now, targetUsername)
+          .run();
+      } else {
+        await env.DB.prepare(
+          `UPDATE users
+           SET display_name = ?, description = ?, phone_raw = ?,
+               is_app_admin = ?, is_blocked = ?, token_hash = ?, updated_at = ?
+           WHERE username = ?`
+        )
+          .bind(displayName, description, phoneRaw, isAppAdmin, isBlocked, nextTokenHash, now, targetUsername)
+          .run();
+      }
+
+      return json({ ok: true, username: targetUsername }, 200, request, env);
+    }
+
+    if (adminUserMatch && method === "DELETE") {
+      const check = await requireAppAdmin(request, env);
+      if (check.errorResponse || !check.user) return check.errorResponse!;
+      await ensureFeatureSchema(env);
+
+      const targetUsername = normalizeUsername(decodeURIComponent(adminUserMatch[1]));
+      if (targetUsername === check.user.username) {
+        return json({ error: "No puedes eliminar tu propia cuenta mientras estás conectado." }, 400, request, env);
+      }
+      const existing = await env.DB.prepare(
+        `SELECT phone_normalized, is_app_admin FROM users WHERE username = ? LIMIT 1`
+      )
+        .bind(targetUsername)
+        .first<{ phone_normalized: string; is_app_admin: number }>();
+      if (!existing) return json({ error: "Usuario no encontrado." }, 404, request, env);
+
+      await env.DB.batch([
+        env.DB.prepare(`DELETE FROM channel_members WHERE phone_normalized = ?`).bind(existing.phone_normalized),
+        env.DB.prepare(`DELETE FROM pending_deliveries WHERE recipient_phone = ?`).bind(existing.phone_normalized),
+        env.DB.prepare(`DELETE FROM users WHERE username = ?`).bind(targetUsername),
+      ]);
+      return json({ ok: true, deleted: targetUsername }, 200, request, env);
+    }
+
+    // Admin Channels CRUD
+    if (path === "/api/admin/channels" && method === "GET") {
+      const check = await requireAppAdmin(request, env);
+      if (check.errorResponse) return check.errorResponse;
+      await ensureFeatureSchema(env);
+
+      const rows = await env.DB.prepare(
+        `SELECT c.id, c.code, c.name, c.description, c.icon_key AS iconKey,
+                c.is_private AS isPrivate, c.is_direct AS isDirect,
+                c.is_blocked AS isBlocked,
+                CASE WHEN c.pin_hash IS NOT NULL AND c.pin_hash != '' THEN 1 ELSE 0 END AS hasPin,
+                c.created_by AS createdBy, c.created_at AS createdAt,
+                (SELECT COUNT(*) FROM channel_members cm WHERE cm.channel_id = c.id) AS memberCount
+         FROM channels c
+         ORDER BY c.created_at DESC`
+      ).all();
+      const channels = (rows.results ?? []).map((c: Record<string, unknown>) => ({
+        id: String(c.id ?? ""),
+        code: String(c.code ?? ""),
+        name: String(c.name ?? ""),
+        description: String(c.description ?? ""),
+        iconKey: String(c.iconKey ?? "public"),
+        isPrivate: Number(c.isPrivate ?? 0) === 1,
+        isDirect: Number(c.isDirect ?? 0) === 1,
+        isBlocked: Number(c.isBlocked ?? 0) === 1,
+        hasPin: Number(c.hasPin ?? 0) === 1,
+        createdBy: String(c.createdBy ?? ""),
+        createdAt: Number(c.createdAt ?? 0),
+        memberCount: Number(c.memberCount ?? 0),
+      }));
+      return json({ ok: true, channels }, 200, request, env);
+    }
+
+    const adminChannelMatch = path.match(/^\/api\/admin\/channels\/([^/]+)$/);
+    if (adminChannelMatch && method === "PUT") {
+      const check = await requireAppAdmin(request, env);
+      if (check.errorResponse) return check.errorResponse;
+      await ensureFeatureSchema(env);
+
+      const channelId = decodeURIComponent(adminChannelMatch[1]);
+      const existing = await env.DB.prepare(
+        `SELECT id, name, description, is_private, is_blocked, pin_hash FROM channels WHERE id = ? LIMIT 1`
+      )
+        .bind(channelId)
+        .first<{
+          id: string;
+          name: string;
+          description: string;
+          is_private: number;
+          is_blocked: number;
+          pin_hash: string | null;
+        }>();
+      if (!existing) return json({ error: "Canal no encontrado." }, 404, request, env);
+
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const name = body?.name !== undefined ? String(body.name).trim().slice(0, 80) || existing.name : existing.name;
+      const description = body?.description !== undefined ? String(body.description).trim().slice(0, 240) : existing.description;
+      const isPrivate = body?.isPrivate !== undefined ? (body.isPrivate ? 1 : 0) : existing.is_private;
+      const isBlocked = body?.isBlocked !== undefined ? (body.isBlocked ? 1 : 0) : existing.is_blocked;
+
+      let nextPinHash = existing.pin_hash;
+      if (isPrivate === 0) {
+        nextPinHash = null;
+      } else if (body?.pinCode !== undefined) {
+        const rawPin = String(body.pinCode).trim();
+        if (rawPin.length === 0) {
+          nextPinHash = null;
+        } else if (rawPin.length < 4 || rawPin.length > 64) {
+          return json({ error: "La contraseña/PIN del canal debe tener entre 4 y 64 caracteres." }, 400, request, env);
+        } else {
+          nextPinHash = await hashPassword(rawPin);
+        }
+      }
+
+      await env.DB.prepare(
+        `UPDATE channels
+         SET name = ?, description = ?, is_private = ?, is_blocked = ?, pin_hash = ?
+         WHERE id = ?`
+      )
+        .bind(name, description, isPrivate, isBlocked, nextPinHash, channelId)
+        .run();
+
+      return json({ ok: true, id: channelId }, 200, request, env);
+    }
+
+    if (adminChannelMatch && method === "DELETE") {
+      const check = await requireAppAdmin(request, env);
+      if (check.errorResponse) return check.errorResponse;
+      await ensureFeatureSchema(env);
+
+      const channelId = decodeURIComponent(adminChannelMatch[1]);
+      await env.DB.batch([
+        env.DB.prepare(`DELETE FROM channel_members WHERE channel_id = ?`).bind(channelId),
+        env.DB.prepare(`DELETE FROM pending_messages WHERE channel_id = ?`).bind(channelId),
+        env.DB.prepare(`DELETE FROM channels WHERE id = ?`).bind(channelId),
+      ]);
+      return json({ ok: true, deleted: channelId }, 200, request, env);
+    }
+
+    // Admin Tones upload & delete (chunked in D1, zero R2)
+    if (path === "/api/admin/tones" && method === "POST") {
+      const check = await requireAppAdmin(request, env);
+      if (check.errorResponse || !check.user) return check.errorResponse!;
+      await ensureFeatureSchema(env);
+
+      const toneName = (request.headers.get("X-Tone-Name") || "").trim().slice(0, 60);
+      const rawFileName = (request.headers.get("X-Media-Name") || "tono.mp3").replace(/[^A-Za-z0-9._ -]/g, "_").slice(0, 100);
+      const mimeType = (request.headers.get("X-Media-Mime") || request.headers.get("Content-Type") || "audio/mpeg").toLowerCase();
+      if (!toneName) {
+        return json({ error: "Escribe un nombre para el tono." }, 400, request, env);
+      }
+      if (!mimeType.startsWith("audio/")) {
+        return json({ error: "Solo se permiten archivos de audio para tonos." }, 400, request, env);
+      }
+
+      const declaredLength = Number(request.headers.get("Content-Length") || "0");
+      if (declaredLength > MAX_TONE_BYTES) {
+        return json({ error: "El tono supera el límite de 3 MB." }, 413, request, env);
+      }
+
+      const rawBytes = new Uint8Array(await request.arrayBuffer());
+      if (rawBytes.length === 0) {
+        return json({ error: "El archivo de audio está vacío." }, 400, request, env);
+      }
+      if (rawBytes.length > MAX_TONE_BYTES) {
+        return json({ error: "El tono supera el límite de 3 MB." }, 413, request, env);
+      }
+
+      const toneId = `tone_${crypto.randomUUID()}`;
+      const totalChunks = Math.ceil(rawBytes.length / MEDIA_CHUNK_RAW_BYTES);
+      const now = Date.now();
+
+      await env.DB.prepare(
+        `INSERT INTO custom_tones (id, name, file_name, mime_type, size_bytes, total_chunks, uploaded_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(toneId, toneName, rawFileName, mimeType, rawBytes.length, totalChunks, check.user.username, now)
+        .run();
+
+      for (let i = 0; i < totalChunks; i++) {
+        const start = i * MEDIA_CHUNK_RAW_BYTES;
+        const end = Math.min(start + MEDIA_CHUNK_RAW_BYTES, rawBytes.length);
+        const chunkBase64 = bytesToBase64(rawBytes.subarray(start, end));
+        await env.DB.prepare(
+          `INSERT INTO custom_tone_chunks (tone_id, chunk_index, chunk_data) VALUES (?, ?, ?)`
+        )
+          .bind(toneId, i, chunkBase64)
+          .run();
+      }
+
+      return json(
+        {
+          ok: true,
+          tone: { id: toneId, name: toneName, fileName: rawFileName, mimeType, sizeBytes: rawBytes.length, uploadedBy: check.user.username, createdAt: now },
+        },
+        201,
+        request,
+        env
+      );
+    }
+
+    const adminToneDeleteMatch = path.match(/^\/api\/admin\/tones\/([^/]+)$/);
+    if (adminToneDeleteMatch && method === "DELETE") {
+      const check = await requireAppAdmin(request, env);
+      if (check.errorResponse) return check.errorResponse;
+      await ensureFeatureSchema(env);
+
+      const toneId = decodeURIComponent(adminToneDeleteMatch[1]);
+      await env.DB.batch([
+        env.DB.prepare(`DELETE FROM custom_tone_chunks WHERE tone_id = ?`).bind(toneId),
+        env.DB.prepare(`DELETE FROM custom_tones WHERE id = ?`).bind(toneId),
+      ]);
+      return json({ ok: true, deleted: toneId }, 200, request, env);
     }
 
     // All routes below require valid Bearer token matching this device's Android ID

@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
@@ -89,6 +90,7 @@ fun DirectChatComposer(
     holdToTalkMode: Boolean,
     onValueChange: (String) -> Unit,
     onAttachClick: () -> Unit,
+    onEmojiClick: (() -> Unit)? = null,
     onSendClick: () -> Unit,
     onStartTransmission: () -> Unit,
     onStopTransmission: () -> Unit,
@@ -133,6 +135,21 @@ fun DirectChatComposer(
                     )
                 }
             },
+            trailingIcon = if (onEmojiClick != null) {
+                {
+                    IconButton(
+                        onClick = onEmojiClick,
+                        modifier = Modifier.testTag("direct_emoji_sticker_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.EmojiEmotions,
+                            contentDescription = "Emojis y stickers",
+                            tint = SignalAmber,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            } else null,
             maxLines = 4,
             shape = RoundedCornerShape(26.dp),
             colors = OutlinedTextFieldDefaults.colors(

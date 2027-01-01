@@ -42,6 +42,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
@@ -80,15 +81,18 @@ import com.example.R
 import com.example.data.local.ChannelEntity
 import com.example.data.local.ChannelMemberEntity
 import com.example.data.local.ContactEntity
+import com.example.data.local.CustomStickerRecord
 import com.example.data.local.MessageEntity
 import com.example.data.local.PendingEvent
 import com.example.data.local.UserProfile
+import com.example.data.remote.RemoteStickerPack
 import com.example.ui.components.NotificationBellMenu
 import com.example.data.repository.RadioRepository
 import com.example.ui.components.BottomPttDock
 import com.example.ui.components.DirectChatComposer
 import com.example.ui.components.DirectParticipantsStage
 import com.example.ui.components.EditMessageDialog
+import com.example.ui.components.EmojiStickerSheet
 import com.example.ui.components.MemberInfoSheet
 import com.example.ui.components.MessageActionsSheet
 import com.example.ui.components.MessageBubble
@@ -149,6 +153,14 @@ fun ChannelRoomScreen(
     pendingEvents: List<PendingEvent> = emptyList(),
     onOpenPendingEvent: (PendingEvent) -> Unit = {},
     onClearPendingEvents: () -> Unit = {},
+    customStickers: List<CustomStickerRecord> = emptyList(),
+    stickerPacks: List<RemoteStickerPack> = emptyList(),
+    installedStickerPackIds: Set<String> = emptySet(),
+    onSendSticker: (stickerCode: String, localPhotoPath: String?) -> Unit = { _, _ -> },
+    onCreateCustomStickerFromPhoto: () -> Unit = {},
+    onDeleteCustomSticker: (CustomStickerRecord) -> Unit = {},
+    onDownloadStickerPack: (RemoteStickerPack) -> Unit = {},
+    onRemoveStickerPack: (RemoteStickerPack) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -214,6 +226,7 @@ fun ChannelRoomScreen(
     var editingMessage by remember { mutableStateOf<MessageEntity?>(null) }
     var selectedMemberForInfo by remember { mutableStateOf<ChannelMemberEntity?>(null) }
     var showSaveDirectContactDialog by remember { mutableStateOf(false) }
+    var showEmojiStickerSheet by remember { mutableStateOf(false) }
     val chatListState = rememberLazyListState()
 
     LaunchedEffect(messages.size, roomMode) {
@@ -685,7 +698,8 @@ fun ChannelRoomScreen(
                                         onPlayVoiceClick = onPlayVoice,
                                         onImageClick = onImageClick,
                                         onOpenFileClick = onOpenFile,
-                                        onLongPress = { selectedMessageForActions = it }
+                                        onLongPress = { selectedMessageForActions = it },
+                                        availableStickerPacks = stickerPacks
                                     )
                                 }
                             }
@@ -701,6 +715,7 @@ fun ChannelRoomScreen(
                                 holdToTalkMode = profile.holdToTalk,
                                 onValueChange = { draft = it },
                                 onAttachClick = onOpenAttach,
+                                onEmojiClick = { showEmojiStickerSheet = true },
                                 onSendClick = {
                                     if (draft.isNotBlank()) {
                                         onSendText(draft)
@@ -729,6 +744,19 @@ fun ChannelRoomScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                    },
+                                    trailingIcon = {
+                                        IconButton(
+                                            onClick = { showEmojiStickerSheet = true },
+                                            modifier = Modifier.testTag("group_emoji_sticker_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.EmojiEmotions,
+                                                contentDescription = "Emojis y stickers",
+                                                tint = SignalAmber,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
                                     },
                                     maxLines = 3,
                                     shape = RoundedCornerShape(22.dp),
@@ -831,6 +859,29 @@ fun ChannelRoomScreen(
             phoneNumber = channel.contactPhone,
             onDismiss = { showSaveDirectContactDialog = false },
             onSave = onSaveDirectContact
+        )
+    }
+
+    if (showEmojiStickerSheet) {
+        EmojiStickerSheet(
+            customStickers = customStickers,
+            stickerPacks = stickerPacks,
+            installedPackIds = installedStickerPackIds,
+            onDismiss = { showEmojiStickerSheet = false },
+            onSelectEmoji = { emoji -> draft += emoji },
+            onSendAnimatedSticker = { stickerId ->
+                onSendSticker("anim:$stickerId", null)
+            },
+            onSendPackSticker = { packId, itemId, emoji, label ->
+                onSendSticker("pack:$packId:$itemId:$emoji:$label", null)
+            },
+            onSendCustomSticker = { record ->
+                onSendSticker("photo:${record.id}", record.filePath)
+            },
+            onCreateCustomStickerFromPhoto = onCreateCustomStickerFromPhoto,
+            onDeleteCustomSticker = onDeleteCustomSticker,
+            onDownloadPack = onDownloadStickerPack,
+            onRemovePack = onRemoveStickerPack
         )
     }
 }

@@ -11,7 +11,8 @@ enum class MessageType {
     IMAGE,
     FILE,
     SYSTEM,
-    TOQUE
+    TOQUE,
+    STICKER
 }
 
 enum class ChannelIconOption(val key: String, val label: String) {

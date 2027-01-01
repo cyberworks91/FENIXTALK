@@ -17,5 +17,5 @@ Además, cada publicación automática en **GitHub Releases** incluye la lista e
 - Subida de foto de perfil desde galería (Android Photo Picker) o selector de iconos.
 - Sistema de **Toques de 10 segundos** en chats y contactos: pantalla entrante con **Me interesa** / **No me interesa** (rechazo silencioso), pantalla saliente con **Terminar toque** y animación de celebración al aceptar.
 - **Campanita de notificaciones** en la barra superior para toques perdidos y chats pendientes.
-- Registro e inicio de sesión vinculados al **Android ID** (sesión única por dispositivo) y usuario de prueba **`admin` / `123456`**.
+- Registro e inicio de sesión vinculados al **Android ID** (sesión única por dispositivo).
 - Servidor único en **Cloudflare Workers** con base de datos **D1** para cuentas, canales y archivos temporales en fragmentos (sin R2), WebSockets en memoria con Durable Objects (`RoomHub`) y limpieza automática cada 3 días.

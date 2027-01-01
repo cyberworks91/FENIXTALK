@@ -383,6 +383,32 @@ class RadioAudioEngine(private val context: Context) {
         }
     }
 
+    fun playToneFilePreview(filePath: String, onError: ((String) -> Unit)? = null) {
+        stopPlayback()
+        val file = File(filePath)
+        if (!file.exists()) {
+            onError?.invoke("El archivo del tono no se encontró en el dispositivo.")
+            return
+        }
+        runCatching {
+            val mp = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                setOnPreparedListener { it.start() }
+                setOnCompletionListener { stopPlayback() }
+                setOnErrorListener { _, _, _ ->
+                    stopPlayback()
+                    onError?.invoke("No se pudo reproducir el tono.")
+                    true
+                }
+                prepareAsync()
+            }
+            player = mp
+        }.onFailure {
+            stopPlayback()
+            onError?.invoke("No se pudo abrir el tono.")
+        }
+    }
+
     private fun ensureToneGenerator(): ToneGenerator? {
         if (toneGenerator == null) {
             toneGenerator = runCatching {

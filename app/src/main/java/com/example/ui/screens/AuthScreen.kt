@@ -11,6 +11,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,7 +61,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -99,7 +106,8 @@ fun AuthScreen(
     authState: AuthUiState,
     onRegister: (username: String, phone: String, password: String, confirmPassword: String) -> Unit,
     onLogin: (username: String, password: String) -> Unit,
-    onClearError: () -> Unit
+    onClearError: () -> Unit,
+    onOpenAdminLogin: () -> Unit = {}
 ) {
     var selectedTab by remember(authState.noticeMessage) {
         mutableStateOf(
@@ -116,6 +124,7 @@ fun AuthScreen(
     var detectedSims by remember { mutableStateOf<List<DetectedSimLine>>(emptyList()) }
     var showSimDropdown by remember { mutableStateOf(false) }
     var simFeedback by remember { mutableStateOf<String?>(null) }
+    val silentScope = rememberCoroutineScope()
 
     fun loadSimNumbers() {
         val lines = SimPhoneReader.readActiveSimNumbers(context)
@@ -206,7 +215,19 @@ fun AuthScreen(
                     painter = painterResource(R.drawable.fenixtalk_logo),
                     contentDescription = "FenixTalk",
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(104.dp)
+                    modifier = Modifier
+                        .size(104.dp)
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                val timerJob = silentScope.launch {
+                                    delay(3_000L)
+                                    onOpenAdminLogin()
+                                }
+                                waitForUpOrCancellation()
+                                timerJob.cancel()
+                            }
+                        }
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))

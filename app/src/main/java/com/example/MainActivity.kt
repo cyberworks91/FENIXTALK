@@ -56,6 +56,8 @@ import com.example.ui.components.DeleteAccountSecurityDialog
 import com.example.ui.components.ImageLightboxDialog
 import com.example.ui.components.PinUnlockDialog
 import com.example.ui.screens.AddChannelMemberDialog
+import com.example.ui.screens.AdminLoginScreen
+import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ChannelRoomScreen
 import com.example.ui.screens.ChannelSettingsScreen
@@ -117,6 +119,12 @@ fun FenixTalkApp(viewModel: FenixTalkViewModel) {
     val pendingEvents by viewModel.pendingEvents.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val pendingInviteContact by viewModel.pendingInviteContact.collectAsStateWithLifecycle()
+    val adminPortalState by viewModel.adminPortalState.collectAsStateWithLifecycle()
+    val customTones by viewModel.customTones.collectAsStateWithLifecycle()
+    val serverTones by viewModel.serverTones.collectAsStateWithLifecycle()
+    val customStickers by viewModel.customStickers.collectAsStateWithLifecycle()
+    val stickerPacks by viewModel.stickerPacks.collectAsStateWithLifecycle()
+    val installedStickerPackIds by viewModel.installedStickerPackIds.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -152,6 +160,7 @@ fun FenixTalkApp(viewModel: FenixTalkViewModel) {
     var showDeleteAccountWarning by remember { mutableStateOf(false) }
     var lightboxImagePath by remember { mutableStateOf<String?>(null) }
     var pendingPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingAdminToneName by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { message ->
@@ -201,6 +210,32 @@ fun FenixTalkApp(viewModel: FenixTalkViewModel) {
     ) { uri ->
         if (uri != null) {
             viewModel.attachUriToActiveChannel(uri = uri, caption = "", forceImage = false)
+        }
+    }
+
+    val adminTonePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val toneName = pendingAdminToneName
+        pendingAdminToneName = ""
+        if (uri != null) {
+            viewModel.uploadAdminTone(toneName, uri)
+        }
+    }
+
+    val userTonePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.addLocalCustomToneFromUri(uri)
+        }
+    }
+
+    val customStickerPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.createCustomStickerFromUri(uri)
         }
     }
 
@@ -359,17 +394,62 @@ fun FenixTalkApp(viewModel: FenixTalkViewModel) {
             .background(ObsidianBg)
     ) {
         Crossfade(
-            targetState = Triple(authState.isAuthenticated, currentScreen, activeChannel != null),
+            targetState = Triple(
+                when {
+                    adminPortalState.isVisible && adminPortalState.isAuthenticated -> "ADMIN_PANEL"
+                    adminPortalState.isVisible -> "ADMIN_LOGIN"
+                    !authState.isAuthenticated -> "AUTH"
+                    else -> "APP"
+                },
+                currentScreen,
+                activeChannel != null
+            ),
             animationSpec = tween(220),
             label = "screen_crossfade"
-        ) { (isAuthenticated, screen, hasRoom) ->
+        ) { (mode, screen, hasRoom) ->
             when {
-                !isAuthenticated -> {
+                mode == "ADMIN_PANEL" -> {
+                    AdminPanelScreen(
+                        state = adminPortalState,
+                        onRegisterServerAdmin = viewModel::registerServerAdmin,
+                        onRefreshAdmins = viewModel::refreshServerAdmins,
+                        onRefreshOverview = viewModel::refreshAdminOverview,
+                        onRefreshUsers = viewModel::refreshAdminUsers,
+                        onCreateUser = viewModel::createAdminUser,
+                        onEditUser = viewModel::editAdminUser,
+                        onToggleBlockUser = viewModel::toggleBlockAdminUser,
+                        onDeleteUser = viewModel::deleteAdminUser,
+                        onRefreshChannels = viewModel::refreshAdminChannels,
+                        onToggleChannelPrivate = viewModel::toggleAdminChannelPrivate,
+                        onToggleChannelBlock = viewModel::toggleAdminChannelBlock,
+                        onChangeChannelPin = viewModel::changeAdminChannelPin,
+                        onDeleteChannel = viewModel::deleteAdminChannel,
+                        onUploadToneClick = { toneName ->
+                            pendingAdminToneName = toneName
+                            adminTonePickerLauncher.launch(arrayOf("audio/*"))
+                        },
+                        onDeleteTone = viewModel::deleteAdminTone,
+                        onClosePanel = viewModel::closeAdminPortal,
+                        onClearMessages = viewModel::clearAdminMessages
+                    )
+                }
+
+                mode == "ADMIN_LOGIN" -> {
+                    AdminLoginScreen(
+                        state = adminPortalState,
+                        onLogin = viewModel::loginAdmin,
+                        onBack = viewModel::closeAdminPortal,
+                        onClearMessages = viewModel::clearAdminMessages
+                    )
+                }
+
+                mode == "AUTH" -> {
                     AuthScreen(
                         authState = authState,
                         onRegister = viewModel::registerAccount,
                         onLogin = viewModel::loginAccount,
-                        onClearError = viewModel::clearAuthMessages
+                        onClearError = viewModel::clearAuthMessages,
+                        onOpenAdminLogin = viewModel::openAdminPortal
                     )
                 }
 
@@ -407,7 +487,14 @@ fun FenixTalkApp(viewModel: FenixTalkViewModel) {
                         onSaveProfile = viewModel::updateProfile,
                         onToggleHoldMode = viewModel::setHoldToTalk,
                         onLogout = viewModel::logoutSession,
-                        onDeleteAccountRequest = { showDeleteAccountWarning = true }
+                        onDeleteAccountRequest = { showDeleteAccountWarning = true },
+                        customTones = customTones,
+                        serverTones = serverTones,
+                        onRefreshServerTones = { viewModel.refreshServerTones() },
+                        onPickCustomTone = { userTonePickerLauncher.launch(arrayOf("audio/*")) },
+                        onSelectCustomTone = viewModel::selectCustomTone,
+                        onDeleteCustomTone = viewModel::deleteCustomTone,
+                        onDownloadServerTone = viewModel::downloadServerTone
                     )
                 }
 
@@ -464,7 +551,19 @@ fun FenixTalkApp(viewModel: FenixTalkViewModel) {
                         onDialPhone = ::dialPhoneNumber,
                         pendingEvents = pendingEvents,
                         onOpenPendingEvent = viewModel::openPendingEvent,
-                        onClearPendingEvents = viewModel::clearAllPendingEvents
+                        onClearPendingEvents = viewModel::clearAllPendingEvents,
+                        customStickers = customStickers,
+                        stickerPacks = stickerPacks,
+                        installedStickerPackIds = installedStickerPackIds,
+                        onSendSticker = viewModel::sendStickerMessage,
+                        onCreateCustomStickerFromPhoto = {
+                            customStickerPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        onDeleteCustomSticker = viewModel::deleteCustomSticker,
+                        onDownloadStickerPack = viewModel::downloadStickerPack,
+                        onRemoveStickerPack = viewModel::removeStickerPack
                     )
                 }
 

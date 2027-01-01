@@ -16,13 +16,23 @@ object DeviceIdentity {
     private const val SALT_BYTES = 16
     private const val KNOWN_BAD_ANDROID_ID = "9774d56d682e549c"
 
-    const val TEST_ADMIN_USERNAME = "admin"
-    private const val TEST_ADMIN_PASSWORD_HASH =
+    const val TEST_USER_USERNAME = "prueba"
+    private const val TEST_USER_PASSWORD_HASH =
         "pbkdf2\$100000\$0e725bf08969f7f0f030f3ac440f2f78\$add8b3fc8f4b7b87c1069949dbd584c7105d22d022dd4c718b4877e4e2cf1dcd"
 
-    fun verifyTestAdminCredentials(rawUsername: String, password: String): Boolean {
-        if (rawUsername.trim().lowercase() != TEST_ADMIN_USERNAME) return false
-        return verifyPassword(password, TEST_ADMIN_PASSWORD_HASH)
+    // Acceso administrativo temporal local (solo mientras no exista un administrador en el servidor)
+    const val TEMP_LOCAL_ADMIN_USERNAME = "admin"
+    private const val TEMP_LOCAL_ADMIN_PASSWORD_HASH =
+        "pbkdf2\$100000\$0e725bf08969f7f0f030f3ac440f2f78\$add8b3fc8f4b7b87c1069949dbd584c7105d22d022dd4c718b4877e4e2cf1dcd"
+
+    fun verifyTestUserCredentials(rawUsername: String, password: String): Boolean {
+        if (rawUsername.trim().lowercase() != TEST_USER_USERNAME) return false
+        return verifyPassword(password, TEST_USER_PASSWORD_HASH)
+    }
+
+    fun verifyTempLocalAdminCredentials(rawUsername: String, password: String): Boolean {
+        if (rawUsername.trim().lowercase() != TEMP_LOCAL_ADMIN_USERNAME) return false
+        return verifyPassword(password, TEMP_LOCAL_ADMIN_PASSWORD_HASH)
     }
 
     @SuppressLint("HardwareIds")

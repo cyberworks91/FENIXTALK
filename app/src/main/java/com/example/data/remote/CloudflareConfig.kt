@@ -108,3 +108,97 @@ data class RemoteUserLookup(
     val description: String,
     val avatarKey: String
 )
+
+data class AdminAccountSummary(
+    val username: String,
+    val displayName: String,
+    val phoneRaw: String,
+    val createdAt: Long
+)
+
+data class AdminAuthResult(
+    val token: String,
+    val admin: AdminAccountSummary,
+    val hasServerAdmins: Boolean
+)
+
+data class AdminRegisterResult(
+    val bootstrappedFirstAdmin: Boolean,
+    val token: String?,
+    val admin: AdminAccountSummary
+)
+
+data class AdminOverview(
+    val dbStatus: String,
+    val schemaVersion: Int,
+    val mediaStorage: String,
+    val serverTime: Long,
+    val quotaBytes: Long,
+    val usedBytes: Long,
+    val mediaBytes: Long,
+    val mediaCount: Int,
+    val mediaChunks: Int,
+    val toneBytes: Long,
+    val toneCount: Int,
+    val toneChunks: Int,
+    val usersCount: Int,
+    val blockedUsersCount: Int,
+    val adminsCount: Int,
+    val channelsCount: Int,
+    val blockedChannelsCount: Int,
+    val pendingMessagesCount: Int,
+    val stickerPacksCount: Int
+)
+
+data class AdminUserRecord(
+    val phoneNormalized: String,
+    val phoneRaw: String,
+    val username: String,
+    val displayName: String,
+    val description: String,
+    val avatarKey: String,
+    val isAppAdmin: Boolean,
+    val isBlocked: Boolean,
+    val createdAt: Long,
+    val updatedAt: Long
+)
+
+data class AdminChannelRecord(
+    val id: String,
+    val code: String,
+    val name: String,
+    val description: String,
+    val iconKey: String,
+    val isPrivate: Boolean,
+    val isDirect: Boolean,
+    val isBlocked: Boolean,
+    val hasPin: Boolean,
+    val createdBy: String,
+    val createdAt: Long,
+    val memberCount: Int
+)
+
+data class ServerToneItem(
+    val id: String,
+    val name: String,
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val uploadedBy: String,
+    val createdAt: Long
+)
+
+data class RemoteStickerItem(
+    val id: String,
+    val emoji: String,
+    val label: String
+)
+
+data class RemoteStickerPack(
+    val id: String,
+    val name: String,
+    val description: String,
+    val category: String,
+    val previewEmoji: String,
+    val items: List<RemoteStickerItem>
+)

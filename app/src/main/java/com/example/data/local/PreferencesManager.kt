@@ -96,6 +96,19 @@ enum class NotificationToneOption(val key: String, val label: String) {
     }
 }
 
+data class CustomToneRecord(
+    val id: String,
+    val name: String,
+    val filePath: String,
+    val isFromServer: Boolean = false
+)
+
+data class CustomStickerRecord(
+    val id: String,
+    val filePath: String,
+    val label: String = ""
+)
+
 data class UserProfile(
     val displayName: String = "Operador 01",
     val phoneNumber: String = "",
@@ -103,6 +116,8 @@ data class UserProfile(
     val avatarKey: String = AvatarOption.PERSON.key,
     val avatarPhotoPath: String = "",
     val notificationToneKey: String = NotificationToneOption.CLASSIC.key,
+    val customToneId: String = "",
+    val customTonePath: String = "",
     val holdToTalk: Boolean = false,
     val rogerBeepEnabled: Boolean = true,
     val themeModeKey: String = AppThemeMode.DARK.key,
@@ -134,6 +149,8 @@ class PreferencesManager(context: Context) {
             avatarPhotoPath = prefs.getString(KEY_AVATAR_PHOTO, "") ?: "",
             notificationToneKey = prefs.getString(KEY_TONE, NotificationToneOption.CLASSIC.key)
                 ?: NotificationToneOption.CLASSIC.key,
+            customToneId = prefs.getString(KEY_CUSTOM_TONE_ID, "") ?: "",
+            customTonePath = prefs.getString(KEY_CUSTOM_TONE_PATH, "") ?: "",
             holdToTalk = prefs.getBoolean(KEY_HOLD_TO_TALK, false),
             rogerBeepEnabled = prefs.getBoolean(KEY_ROGER_BEEP, true),
             themeModeKey = prefs.getString(KEY_THEME_MODE, AppThemeMode.DARK.key) ?: AppThemeMode.DARK.key,
@@ -201,8 +218,95 @@ class PreferencesManager(context: Context) {
         val tone = NotificationToneOption.fromKey(toneKey)
         prefs.edit()
             .putString(KEY_TONE, tone.key)
+            .putString(KEY_CUSTOM_TONE_ID, "")
+            .putString(KEY_CUSTOM_TONE_PATH, "")
             .putBoolean(KEY_ROGER_BEEP, tone != NotificationToneOption.SILENT)
             .apply()
+    }
+
+    fun saveActiveCustomTone(toneId: String, filePath: String) {
+        prefs.edit()
+            .putString(KEY_CUSTOM_TONE_ID, toneId)
+            .putString(KEY_CUSTOM_TONE_PATH, filePath)
+            .putBoolean(KEY_ROGER_BEEP, true)
+            .apply()
+    }
+
+    fun loadCustomTones(): List<CustomToneRecord> {
+        val raw = prefs.getString(KEY_CUSTOM_TONES_LIST, "") ?: ""
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(
+                        CustomToneRecord(
+                            id = obj.optString("id"),
+                            name = obj.optString("name"),
+                            filePath = obj.optString("filePath"),
+                            isFromServer = obj.optBoolean("isFromServer", false)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveCustomTones(tones: List<CustomToneRecord>) {
+        val arr = JSONArray()
+        tones.forEach { t ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", t.id)
+                    put("name", t.name)
+                    put("filePath", t.filePath)
+                    put("isFromServer", t.isFromServer)
+                }
+            )
+        }
+        prefs.edit().putString(KEY_CUSTOM_TONES_LIST, arr.toString()).apply()
+    }
+
+    fun loadCustomStickers(): List<CustomStickerRecord> {
+        val raw = prefs.getString(KEY_CUSTOM_STICKERS_LIST, "") ?: ""
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(
+                        CustomStickerRecord(
+                            id = obj.optString("id"),
+                            filePath = obj.optString("filePath"),
+                            label = obj.optString("label")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveCustomStickers(stickers: List<CustomStickerRecord>) {
+        val arr = JSONArray()
+        stickers.forEach { s ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", s.id)
+                    put("filePath", s.filePath)
+                    put("label", s.label)
+                }
+            )
+        }
+        prefs.edit().putString(KEY_CUSTOM_STICKERS_LIST, arr.toString()).apply()
+    }
+
+    fun loadInstalledStickerPackIds(): Set<String> =
+        prefs.getStringSet(KEY_INSTALLED_STICKER_PACKS, emptySet())?.toSet() ?: emptySet()
+
+    fun saveInstalledStickerPackIds(ids: Set<String>) {
+        prefs.edit().putStringSet(KEY_INSTALLED_STICKER_PACKS, ids.toSet()).apply()
     }
 
     fun saveHoldToTalk(enabled: Boolean) {
@@ -342,5 +446,10 @@ class PreferencesManager(context: Context) {
         const val KEY_FALLBACK_DEVICE_ID = "auth_fallback_device_id"
         const val KEY_AUTH_NOTICE = "auth_notice_message"
         const val KEY_PENDING_EVENTS = "pending_notification_events"
+        const val KEY_CUSTOM_TONE_ID = "active_custom_tone_id"
+        const val KEY_CUSTOM_TONE_PATH = "active_custom_tone_path"
+        const val KEY_CUSTOM_TONES_LIST = "saved_custom_tones_list"
+        const val KEY_CUSTOM_STICKERS_LIST = "saved_custom_stickers_list"
+        const val KEY_INSTALLED_STICKER_PACKS = "installed_sticker_pack_ids"
     }
 }
