@@ -114,6 +114,7 @@ fun FenixTalkApp(viewModel: FenixTalkViewModel) {
     val incomingToque by viewModel.incomingToque.collectAsStateWithLifecycle()
     val outgoingToque by viewModel.outgoingToque.collectAsStateWithLifecycle()
     val pendingEvents by viewModel.pendingEvents.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -290,6 +291,20 @@ fun FenixTalkApp(viewModel: FenixTalkViewModel) {
         }
     }
 
+    fun openExternalUrl(rawUrl: String) {
+        val clean = rawUrl.trim()
+        if (!clean.startsWith("https://", ignoreCase = true)) {
+            viewModel.emitToast("Enlace de actualización no válido.")
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean))
+        try {
+            context.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            viewModel.emitToast("No hay un navegador disponible para abrir la descarga.")
+        }
+    }
+
     fun openAttachmentFile(message: MessageEntity) {
         val path = message.attachmentPath ?: return
         val file = File(path)
@@ -348,6 +363,8 @@ fun FenixTalkApp(viewModel: FenixTalkViewModel) {
                         profile = profile,
                         serverUrl = serverUrl,
                         serverStatus = serverStatus,
+                        currentVersionName = BuildConfig.VERSION_NAME,
+                        updateState = updateState,
                         onBack = { viewModel.navigateBack() },
                         onPickProfilePhoto = {
                             profilePhotoPickerLauncher.launch(
@@ -358,6 +375,8 @@ fun FenixTalkApp(viewModel: FenixTalkViewModel) {
                         onOpenMicSettings = viewModel::openMicSettings,
                         onChangeThemeMode = viewModel::setThemeMode,
                         onReconnectServer = { viewModel.reconnectCloudflareServer() },
+                        onCheckUpdates = { viewModel.checkForAppUpdates() },
+                        onOpenUpdateUrl = ::openExternalUrl,
                         onPreviewTone = viewModel::previewNotificationTone,
                         onSaveProfile = viewModel::updateProfile,
                         onToggleHoldMode = viewModel::setHoldToTalk,

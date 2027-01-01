@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.audio.RadioAudioEngine
 import com.example.data.local.AppDatabase
 import com.example.data.local.AppThemeMode
@@ -18,10 +19,12 @@ import com.example.data.local.PendingEvent
 import com.example.data.local.PendingEventType
 import com.example.data.local.PreferencesManager
 import com.example.data.local.UserProfile
+import com.example.data.remote.AppUpdateChecker
 import com.example.data.remote.CloudflareApiClient
 import com.example.data.remote.CloudflareConfig
 import com.example.data.remote.ServerConnectionStatus
 import com.example.data.remote.SessionReplacedException
+import com.example.data.remote.UpdateCheckState
 import com.example.data.repository.RadioRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -122,6 +125,7 @@ class FenixTalkViewModel(application: Application) : AndroidViewModel(applicatio
     private val androidId: String = DeviceIdentity.getAndroidId(application, prefs)
     private val audioEngine = RadioAudioEngine(application)
     private val cloudClient = CloudflareApiClient()
+    private val appUpdateChecker = AppUpdateChecker()
     private var activeRoomSocket: WebSocket? = null
     private val syncedChannelCodes = mutableSetOf<String>()
 
@@ -190,6 +194,9 @@ class FenixTalkViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _pendingEvents = MutableStateFlow(prefs.loadPendingEvents())
     val pendingEvents: StateFlow<List<PendingEvent>> = _pendingEvents.asStateFlow()
+
+    private val _updateState = MutableStateFlow<UpdateCheckState>(UpdateCheckState.Idle)
+    val updateState: StateFlow<UpdateCheckState> = _updateState.asStateFlow()
 
     private var txTimerJob: Job? = null
     private var playbackProgressJob: Job? = null
@@ -1700,6 +1707,32 @@ class FenixTalkViewModel(application: Application) : AndroidViewModel(applicatio
             } else {
                 _serverStatus.value = ServerConnectionStatus.CONNECTED
                 if (!silent) emitToast("Servidor conectado.")
+            }
+        }
+    }
+
+    fun checkForAppUpdates(silent: Boolean = false) {
+        if (_updateState.value is UpdateCheckState.Checking) return
+        _updateState.value = UpdateCheckState.Checking
+        viewModelScope.launch {
+            val result = appUpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
+            _updateState.value = result
+            if (!silent) {
+                when (result) {
+                    is UpdateCheckState.UpdateAvailable -> {
+                        emitToast("Nueva versión disponible: v${result.release.versionName}")
+                    }
+                    is UpdateCheckState.UpToDate -> {
+                        emitToast("Ya tienes la última versión (v${result.currentVersion}).")
+                    }
+                    is UpdateCheckState.NotConfigured -> {
+                        emitToast("Falta configurar el repositorio de GitHub para actualizaciones.")
+                    }
+                    is UpdateCheckState.Error -> {
+                        emitToast(result.message)
+                    }
+                    else -> Unit
+                }
             }
         }
     }

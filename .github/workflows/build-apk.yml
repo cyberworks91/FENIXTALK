@@ -1,0 +1,117 @@
+name: Build & Release FenixTalk APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths-ignore:
+      - "README.md"
+      - "CHANGELOG.md"
+      - "docs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Compilar y publicar APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configurar Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restaurar keystore de compilación
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Dar permisos a gradlew
+        run: chmod +x ./gradlew
+
+      - name: Calcular versión y notas de cambios
+        id: meta
+        run: |
+          VERSION_CODE="${{ github.run_number }}"
+          VERSION_NAME="1.0.${{ github.run_number }}"
+          TAG="v${VERSION_NAME}"
+
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          PREV_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+          {
+            echo "## FenixTalk ${TAG}"
+            echo ""
+            echo "### Cambios en esta versión"
+            if [ -n "$PREV_TAG" ]; then
+              git log "${PREV_TAG}..HEAD" --pretty=format:"- %s" --no-merges || true
+            else
+              git log -n 10 --pretty=format:"- %s" --no-merges || true
+            fi
+            echo ""
+            echo ""
+            echo "### Instalación"
+            echo "1. Descarga el archivo **FenixTalk.apk** de esta publicación."
+            echo "2. Ábrelo en tu teléfono Android para instalar o actualizar encima de tu versión actual."
+            echo ""
+            echo "Revisa el historial completo en [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)."
+          } > release-notes.md
+
+          cat release-notes.md
+
+      - name: Compilar APK con Gradle
+        run: |
+          ./gradlew :app:assembleDebug \
+            -PappVersionCode=${{ steps.meta.outputs.version_code }} \
+            -PappVersionName=${{ steps.meta.outputs.version_name }} \
+            --stacktrace
+
+      - name: Preparar archivo FenixTalk.apk
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk FenixTalk.apk
+          ls -lh FenixTalk.apk
+
+      - name: Guardar APK como artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: FenixTalk-${{ steps.meta.outputs.tag }}
+          path: FenixTalk.apk
+          retention-days: 30
+
+      - name: Publicar Release en GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: FenixTalk ${{ steps.meta.outputs.tag }}
+          body_path: release-notes.md
+          make_latest: "true"
+          files: |
+            FenixTalk.apk

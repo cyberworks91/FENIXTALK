@@ -30,19 +30,25 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -72,6 +78,7 @@ import com.example.data.local.AvatarOption
 import com.example.data.local.NotificationToneOption
 import com.example.data.local.UserProfile
 import com.example.data.remote.ServerConnectionStatus
+import com.example.data.remote.UpdateCheckState
 import com.example.ui.components.UserAvatarImage
 import com.example.ui.components.avatarIconFor
 import com.example.ui.theme.AnodizedSurface
@@ -90,12 +97,16 @@ fun UserSettingsScreen(
     profile: UserProfile,
     serverUrl: String,
     serverStatus: ServerConnectionStatus,
+    currentVersionName: String,
+    updateState: UpdateCheckState,
     onBack: () -> Unit,
     onPickProfilePhoto: () -> Unit,
     onClearProfilePhoto: () -> Unit,
     onOpenMicSettings: () -> Unit,
     onChangeThemeMode: (AppThemeMode) -> Unit,
     onReconnectServer: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onOpenUpdateUrl: (String) -> Unit,
     onPreviewTone: (String) -> Unit,
     onSaveProfile: (name: String, phone: String, avatarKey: String, toneKey: String, description: String) -> Unit,
     onToggleHoldMode: (Boolean) -> Unit,
@@ -681,6 +692,230 @@ fun UserSettingsScreen(
                         ) {
                             Text(
                                 text = "Probar conexión",
+                                color = SignalAmber,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                // App Updates section (GitHub Releases)
+                val updateAccent = when (updateState) {
+                    is UpdateCheckState.UpdateAvailable -> SignalAmber
+                    is UpdateCheckState.UpToDate -> RadioEmerald
+                    is UpdateCheckState.Error -> DangerCoral
+                    else -> TextSecondary
+                }
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = AnodizedSurface,
+                    border = BorderStroke(
+                        1.dp,
+                        when (updateState) {
+                            is UpdateCheckState.UpdateAvailable -> SignalAmber.copy(alpha = 0.65f)
+                            is UpdateCheckState.UpToDate -> RadioEmerald.copy(alpha = 0.45f)
+                            else -> HairlineBorder
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = if (updateState is UpdateCheckState.UpdateAvailable) SignalAmber else TextPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Actualización",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = PanelElevated,
+                                border = BorderStroke(1.dp, HairlineBorder)
+                            ) {
+                                Text(
+                                    text = "v$currentVersionName",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        when (updateState) {
+                            UpdateCheckState.Idle -> {
+                                Text(
+                                    text = "Revisa si hay una nueva versión de FenixTalk publicada en GitHub.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+
+                            UpdateCheckState.Checking -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = SignalAmber
+                                    )
+                                    Text(
+                                        text = "Buscando actualizaciones…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+
+                            is UpdateCheckState.UpToDate -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = RadioEmerald,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Tienes la última versión instalada (v${updateState.currentVersion}).",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = RadioEmerald
+                                    )
+                                }
+                            }
+
+                            is UpdateCheckState.UpdateAvailable -> {
+                                val release = updateState.release
+                                val sizeLabel = if (release.apkSizeBytes > 0L) {
+                                    String.format(
+                                        java.util.Locale.getDefault(),
+                                        " • %.1f MB",
+                                        release.apkSizeBytes / (1024.0 * 1024.0)
+                                    )
+                                } else {
+                                    ""
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = SignalAmber.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, SignalAmber.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Nueva versión disponible: v${release.versionName}$sizeLabel",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = SignalAmber
+                                        )
+                                        Text(
+                                            text = release.notes,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextPrimary,
+                                            maxLines = 8,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Button(
+                                    onClick = { onOpenUpdateUrl(release.downloadUrl) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = SignalAmber,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("download_update_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Descargar actualización", fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            UpdateCheckState.NotConfigured -> {
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = SignalAmber,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Aún falta vincular el repositorio de GitHub (usuario/repositorio) para comprobar nuevas versiones.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+
+                            is UpdateCheckState.Error -> {
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = updateAccent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = updateState.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = DangerCoral
+                                    )
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onCheckUpdates,
+                            enabled = updateState !is UpdateCheckState.Checking,
+                            border = BorderStroke(1.dp, SignalAmber.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("check_updates_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = SignalAmber,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Buscar actualizaciones",
                                 color = SignalAmber,
                                 fontWeight = FontWeight.Bold
                             )
