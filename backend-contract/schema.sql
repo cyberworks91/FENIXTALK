@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS users (
   avatar_key TEXT NOT NULL DEFAULT 'person',
   token_hash TEXT NOT NULL,
   session_version INTEGER NOT NULL DEFAULT 1,
+  is_app_admin INTEGER NOT NULL DEFAULT 0,
+  is_blocked INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -18,18 +20,20 @@ CREATE INDEX IF NOT EXISTS idx_users_device_id
 
 INSERT OR IGNORE INTO users (
   phone_normalized, phone_raw, username, password_hash, device_id_hash,
-  display_name, description, avatar_key, token_hash, session_version, created_at, updated_at
+  display_name, description, avatar_key, token_hash, session_version, is_app_admin, is_blocked, created_at, updated_at
 ) VALUES (
   '+0000000000',
   '+0000000000',
-  'admin',
+  'prueba',
   'pbkdf2$100000$0e725bf08969f7f0f030f3ac440f2f78$add8b3fc8f4b7b87c1069949dbd584c7105d22d022dd4c718b4877e4e2cf1dcd',
   NULL,
-  'Admin',
+  'Prueba',
   'Cuenta de prueba FenixTalk',
-  'shield',
+  'person',
   'seeded-no-active-token',
   1,
+  0,
+  0,
   0,
   0
 );
@@ -52,6 +56,8 @@ CREATE TABLE IF NOT EXISTS channels (
   icon_key TEXT NOT NULL DEFAULT 'public',
   is_private INTEGER NOT NULL DEFAULT 0,
   is_direct INTEGER NOT NULL DEFAULT 0,
+  is_blocked INTEGER NOT NULL DEFAULT 0,
+  pin_hash TEXT,
   created_by TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
@@ -119,4 +125,33 @@ CREATE TABLE IF NOT EXISTS ephemeral_media_chunks (
   chunk_data TEXT NOT NULL,
   PRIMARY KEY (media_key, chunk_index),
   FOREIGN KEY (media_key) REFERENCES ephemeral_media(media_key) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS custom_tones (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  total_chunks INTEGER NOT NULL,
+  uploaded_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS custom_tone_chunks (
+  tone_id TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  chunk_data TEXT NOT NULL,
+  PRIMARY KEY (tone_id, chunk_index),
+  FOREIGN KEY (tone_id) REFERENCES custom_tones(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS sticker_packs (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  category TEXT NOT NULL,
+  preview_emoji TEXT NOT NULL,
+  items_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
 );
