@@ -38,18 +38,37 @@ jobs:
       - name: Configurar Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Restaurar keystore de compilación
+      - name: Restaurar keystore de firma
+        id: keystore
+        env:
+          SECRET_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          if [ -f debug.keystore.base64 ]; then
-            base64 --decode debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if [ -n "$SECRET_KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
+            echo "Usando keystore de release desde GitHub Secrets"
+            printf '%s' "$SECRET_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$GITHUB_WORKSPACE/my-upload-key.jks"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "ks_path=$GITHUB_WORKSPACE/my-upload-key.jks" >> "$GITHUB_OUTPUT"
+            echo "ks_alias=${SECRET_KEY_ALIAS:-upload}" >> "$GITHUB_OUTPUT"
+          else
+            echo "Usando debug.keystore del proyecto (sin secrets de release)"
+            if [ -f debug.keystore.base64 ]; then
+              tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
+            elif [ ! -f debug.keystore ]; then
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            keytool -list -keystore debug.keystore -storepass android > /dev/null
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "ks_path=$GITHUB_WORKSPACE/debug.keystore" >> "$GITHUB_OUTPUT"
+            echo "ks_alias=androiddebugkey" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Dar permisos a gradlew
@@ -81,6 +100,7 @@ jobs:
             echo "### Instalación"
             echo "1. Descarga el archivo **FenixTalk.apk** de esta publicación."
             echo "2. Ábrelo en tu teléfono Android para instalar o actualizar encima de tu versión actual."
+            echo "3. Firmado con esquemas **v1 + v2 + v3** y alineación \`zipalign\`."
             echo ""
             echo "Revisa el historial completo en [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)."
           } > release-notes.md
@@ -88,15 +108,56 @@ jobs:
           cat release-notes.md
 
       - name: Compilar APK con Gradle
+        env:
+          KEYSTORE_PATH: ${{ steps.keystore.outputs.ks_path }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          ./gradlew :app:assembleDebug \
-            -PappVersionCode=${{ steps.meta.outputs.version_code }} \
-            -PappVersionName=${{ steps.meta.outputs.version_name }} \
-            --stacktrace
+          if [ "${{ steps.keystore.outputs.mode }}" = "release" ]; then
+            ./gradlew :app:assembleRelease \
+              -PappVersionCode=${{ steps.meta.outputs.version_code }} \
+              -PappVersionName=${{ steps.meta.outputs.version_name }} \
+              --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk raw.apk
+          else
+            ./gradlew :app:assembleDebug \
+              -PappVersionCode=${{ steps.meta.outputs.version_code }} \
+              -PappVersionName=${{ steps.meta.outputs.version_name }} \
+              --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk raw.apk
+          fi
 
-      - name: Preparar archivo FenixTalk.apk
+      - name: Alinear y firmar FenixTalk.apk (v1 + v2 + v3)
+        env:
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk FenixTalk.apk
+          BUILD_TOOLS_DIR="$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -n 1)"
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          echo "Usando build-tools: $BUILD_TOOLS_DIR"
+
+          if [ "${{ steps.keystore.outputs.mode }}" = "release" ]; then
+            KS_PASS="$SECRET_STORE_PASSWORD"
+            KEY_PASS="$SECRET_KEY_PASSWORD"
+          else
+            KS_PASS="android"
+            KEY_PASS="android"
+          fi
+
+          "$ZIPALIGN" -p -f 4 raw.apk aligned.apk
+          "$APKSIGNER" sign \
+            --ks "${{ steps.keystore.outputs.ks_path }}" \
+            --ks-pass "pass:${KS_PASS}" \
+            --ks-key-alias "${{ steps.keystore.outputs.ks_alias }}" \
+            --key-pass "pass:${KEY_PASS}" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out FenixTalk.apk \
+            aligned.apk
+
+          "$APKSIGNER" verify --verbose --print-certs FenixTalk.apk
           ls -lh FenixTalk.apk
 
       - name: Guardar APK como artefacto
